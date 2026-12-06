@@ -90,6 +90,10 @@ unsafe fn store_dharkon_runtime(slot: *mut BossCommonRuntime) {
     (*slot).controller_y = CONTROLLER_Y;
 }
 
+pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DARZ, options.dharkon_hp())
+}
+
 pub unsafe fn reset_match_state(entry_id: usize) {
     let entry = boss_runtime::sanitize_entry_id(entry_id);
     if crate::debug::enabled()
@@ -1928,7 +1932,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                         if sv_information::is_ready_go() == true {
                             if FighterUtil::is_hp_mode(module_accessor) == false {
-                                let hp = CONFIG.options.dharkon_hp.unwrap_or(400.0);
+                                let hp = CONFIG.options.dharkon_hp();
                                 if JUMP_START && DamageModule::damage(module_accessor, 0) >= hp {
                                     if DEAD == false {
                                         CONTROLLABLE = false;
@@ -2173,7 +2177,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                                     true,
                                                 );
                                             }
-                                            if RANDOM_ATTACK[ENTRY_ID] == 12 {
+                                            if RANDOM_ATTACK[ENTRY_ID] == 12 && !crate::mob_smash::is_mob_smash() {
                                                 CONTROLLABLE = false;
                                                 StatusModule::change_status_request_from_script(
                                                     boss_boma,
@@ -3315,7 +3319,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 if ControlModule::check_button_on(
                                     module_accessor,
                                     *CONTROL_PAD_BUTTON_APPEAL_LW,
-                                ) {
+                                ) && !crate::mob_smash::is_mob_smash() {
                                     CONTROLLABLE = false;
                                     CONTROLLER_X = 0.0;
                                     CONTROLLER_Y = 0.0;

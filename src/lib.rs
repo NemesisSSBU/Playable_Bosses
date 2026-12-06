@@ -12,6 +12,7 @@ mod ai_diagnostics;
 mod amiibo;
 mod amiibo_preview;
 mod boss_helpers;
+mod boss_hud;
 mod boss_runtime;
 mod boss_summon;
 mod config;
@@ -24,6 +25,7 @@ mod ganon;
 mod gigabowser;
 mod marx;
 mod mastercrazy;
+mod mob_smash;
 mod playable_masterhand;
 mod rathalos;
 mod result_camera;
@@ -321,6 +323,7 @@ unsafe extern "C" fn note_retry_host_start(fighter: &mut L2CFighterCommon) {
         let entry = boss_helpers::entry_id(host);
         if entry < MAX_FIGHTERS {
             // Record the native host start, never create or inspect battle items here.
+            boss_hud::start_entry(entry, (*host).battle_object_id);
             STARTED_RETRY_HOST[entry] =
                 POST_MATCH_TRACKING_INVALIDATED[entry].then_some((*host).battle_object_id);
         }
@@ -524,6 +527,7 @@ unsafe fn reset_stale_match_generation_if_new_round(
 
 #[inline(always)]
 unsafe fn reset_boss_runtime_bookkeeping(entry_id: usize) {
+    boss_hud::clear_entry(entry_id);
     boss_runtime::reset_all_for_entry(entry_id);
     boss_helpers::clear_boss_mario_host_latch(entry_id);
     selection::reset_selector_authority_log(entry_id);
@@ -1562,6 +1566,7 @@ unsafe fn log_mario_ready_go_dispatch_enter(
 extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
     unsafe {
         let module_accessor = fighter.module_accessor;
+        let mut hud = boss_hud::Frame::new(module_accessor);
         // Roulette needs the native fighter's landing, item-get and shooting motions.
         if boss_helpers::is_spirit_capture_status(StatusModule::status_kind(module_accessor)) {
             clear_classic_clear_camera_anchor(
@@ -1650,6 +1655,7 @@ extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
             rathalos::frame(fighter);
             galleom::frame(fighter);
             ganon::frame(fighter);
+            hud.observe_mario(module_accessor, stage_id);
             ai_diagnostics::log_item_host(module_accessor);
             ai_diagnostics::log_fighter_control_state(module_accessor);
             suppress_hidden_host_result_audio(module_accessor);
@@ -3058,7 +3064,7 @@ fn patch_ui_layout_db(hash: u64, data: &mut [u8], mode: UiLayoutPatchMode) -> Op
     if mode.includes_koopag() {
         match ensure_koopag_layout(db_root_list) {
             Ok(state) => {
-                should_write |= state == KoopagLayoutState::Added;
+                should_write = state == KoopagLayoutState::Added;
                 crate::boss_log!("[PB][CSSLayout] koopag_layout={:?}", state);
             }
             Err(reason) => {
@@ -4048,6 +4054,7 @@ pub fn main() {
 
     Agent::new("mario")
         .on_start(note_retry_host_start)
+        .on_end(boss_hud::fighter_end)
         .on_line(Main, mario_boss_dispatch_frame)
         .install();
     // Repopulate the per-entry selection cache from disk before anything can
@@ -4055,6 +4062,8 @@ pub fn main() {
     // Light map resolves to the Mario host until the player visits the CSS.
     unsafe { selection::restore_persisted_selections() };
     selection::install();
+    boss_hud::install();
+    mob_smash::install();
     amiibo::install_fought_record_fix();
 
     mastercrazy::install();
@@ -4533,6 +4542,14 @@ mod chara_db_callback_tests {
 mod condensed_css_tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn galleom_large_panel_uses_its_own_native_texture() {
+        let portrait = include_bytes!("../Bosses/ui/replace/chara/chara_1/chara_1_galleom_00.bntx");
+        let info = parse_single_texture_bntx(portrait);
+        assert_eq!(info.name, "chara_1_galleom_00");
+        assert_eq!((info.width, info.height), (512, 512));
+    }
 
     #[test]
     fn giga_exposes_native_colors_only_in_enabled_standalone_mode() {

@@ -92,6 +92,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
     unsafe {
         let lua_state = fighter.lua_state_agent;
         let module_accessor = smash::app::sv_system::battle_object_module_accessor(lua_state);
+        let mut hud = crate::boss_hud::Frame::new(module_accessor);
         let fighter_kind = smash::app::utility::get_kind(module_accessor);
 
         // Giga Bowser is the native-fighter Result camera control. Keep this
@@ -168,7 +169,8 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     DamageModule::set_reaction_mul_4th(module_accessor, 0.0);
                 }
 
-                let hp = CONFIG.options.giga_bowser_hp.unwrap_or(600.0);
+                let hp = CONFIG.options.giga_bowser_hp();
+                hud.observe(module_accessor, Some(hp));
                 let lifecycle_blocked = status == *FIGHTER_STATUS_KIND_DEAD
                     || status == *FIGHTER_STATUS_KIND_REBIRTH
                     || status == *FIGHTER_STATUS_KIND_STANDBY;
@@ -322,6 +324,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 pub fn install() {
     Agent::new("koopag")
         .on_start(crate::note_retry_host_start)
+        .on_end(crate::boss_hud::fighter_end)
         .on_line(Main, once_per_fighter_frame)
         .install();
 }

@@ -64,6 +64,10 @@ unsafe fn store_rathalos_runtime(slot: *mut BossCommonRuntime) {
     (*slot).controller_y = 0.0;
 }
 
+pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_LIOLEUSBOSS, options.rathalos_hp())
+}
+
 pub unsafe fn reset_match_state(entry_id: usize) {
     let entry = boss_runtime::sanitize_entry_id(entry_id);
     CONTROLLABLE = true;
@@ -1251,7 +1255,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     if sv_information::is_ready_go() == true {
                         if DEAD == false {
                             if FighterUtil::is_hp_mode(module_accessor) == false {
-                                let hp = CONFIG.options.rathalos_hp.unwrap_or(600.0);
+                                let hp = CONFIG.options.rathalos_hp();
                                 if DamageModule::damage(module_accessor, 0) >= hp {
                                     CONTROLLABLE = false;
                                     DEAD = true;

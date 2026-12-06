@@ -6,6 +6,8 @@ use std::process::exit;
 
 #[derive(Deserialize, Debug)]
 pub struct Options {
+    #[serde(rename = "BOSS_HP_HUD")]
+    pub boss_hp_hud: Option<bool>,
     #[serde(rename = "FULL_STUN_DURATION")]
     pub full_stun_duration: Option<bool>,
     #[serde(rename = "GIGA_BOWSER_NORMAL")]
@@ -103,7 +105,21 @@ pub struct Options {
     pub galleom_rage_hp: Option<f32>,
 }
 
+// The KO logic and the HUD must use the same health pool, including when
+// a user upgrades without adding new fields to their existing config.
+macro_rules! hp_defaults {
+    ($($field:ident: $value:literal),+ $(,)?) => {
+        $(pub fn $field(&self) -> f32 { self.$field.unwrap_or($value) })+
+    };
+}
+
 impl Options {
+    hp_defaults! {
+        master_hand_hp: 400.0, crazy_hand_hp: 400.0, wol_master_hand_hp: 400.0,
+        dharkon_hp: 400.0, galeem_hp: 400.0, marx_hp: 400.0, giga_bowser_hp: 600.0,
+        ganon_hp: 600.0, dracula_phase_1_hp: 160.0, dracula_phase_2_hp: 500.0,
+        rathalos_hp: 600.0, galleom_hp: 700.0,
+    }
     #[inline]
     pub fn condense_bosses_into_single_slot(&self) -> bool {
         self.condense_bosses_into_single_slot.unwrap_or(false)
@@ -220,6 +236,17 @@ pub static CONFIG_DIR: Lazy<Option<String>> = Lazy::new(|| {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_and_omitted_hp_fields_share_gameplay_defaults() {
+        let cfg: super::Config = toml::from_str("[options]\nGALLEOM_HP = 845.5\nDRACULA_PHASE_2_HP = 333.0\nBOSS_HP_HUD = false").unwrap();
+        assert_eq!(cfg.options.galleom_hp(), 845.5);
+        assert_eq!(cfg.options.dracula_phase_1_hp(), 160.0);
+        assert_eq!(cfg.options.dracula_phase_2_hp(), 333.0);
+        assert_eq!(cfg.options.boss_hp_hud, Some(false));
+        let shipped: super::Config = toml::from_str(include_str!("../Bosses/config.toml")).unwrap();
+        assert_eq!(shipped.options.boss_hp_hud, Some(true));
+    }
+
     use super::*;
 
     #[test]

@@ -40,6 +40,14 @@ pub unsafe fn check_status() -> bool {
     (0..8).any(|entry| EXISTS_PUBLIC[entry])
 }
 
+pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
+    if TRANSFORMED_MODE[entry] {
+        crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DRACULA2, options.dracula_phase_2_hp())
+    } else {
+        crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DRACULA, options.dracula_phase_1_hp())
+    }
+}
+
 pub unsafe fn reset_match_state(entry_id: usize) {
     let entry = entry_id.min(7);
     CONTROLLABLE[entry] = true;
@@ -1246,8 +1254,8 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     }
 
                     if sv_information::is_ready_go() == true {
-                        let phase_hp = CONFIG.options.dracula_phase_1_hp.unwrap_or(160.0);
-                        let hp = CONFIG.options.dracula_phase_2_hp.unwrap_or(500.0);
+                        let phase_hp = CONFIG.options.dracula_phase_1_hp();
+                        let hp = CONFIG.options.dracula_phase_2_hp();
                         if StatusModule::status_kind(boss_boma) != *ITEM_STATUS_KIND_DEAD
                             && StatusModule::status_kind(boss_boma) != *ITEM_STATUS_KIND_TRANS_PHASE
                             && StatusModule::status_kind(boss_boma)
@@ -1295,7 +1303,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if StatusModule::status_kind(boss_boma)
                                         != *ITEM_STATUS_KIND_DEAD
                                     {
-                                        let hp = CONFIG.options.dracula_phase_2_hp.unwrap_or(500.0);
+                                        let hp = CONFIG.options.dracula_phase_2_hp();
                                         DamageModule::heal(module_accessor, -1.0 * hp, 0);
                                         CONTROLLABLE[ENTRY_ID] = false;
                                         StatusModule::change_status_request_from_script(

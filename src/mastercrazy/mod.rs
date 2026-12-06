@@ -3080,6 +3080,11 @@ pub unsafe fn invalidate_transition_tracking(entry_id: usize) {
     }
 }
 
+pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_MASTERHAND, options.master_hand_hp())
+        .or_else(|| crate::boss_hud::tracked_cap(&raw const BOSS_ID_2, entry, *ITEM_KIND_CRAZYHAND, options.crazy_hand_hp()))
+}
+
 pub unsafe fn reset_match_state(entry_id: usize) {
     let entry = boss_runtime::sanitize_entry_id(entry_id);
 
@@ -5291,7 +5296,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         if FighterUtil::is_hp_mode(module_accessor) == false {
-                            let hp = CONFIG.options.master_hand_hp.unwrap_or(400.0);
+                            let hp = CONFIG.options.master_hand_hp();
                             if DamageModule::damage(module_accessor, 0) >= hp {
                                 // HEALTH
                                 if MASTER_STATE[ENTRY_ID].dead == false {
@@ -9228,7 +9233,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         if FighterUtil::is_hp_mode(module_accessor) == false {
-                            let hp = CONFIG.options.crazy_hand_hp.unwrap_or(400.0);
+                            let hp = CONFIG.options.crazy_hand_hp();
                             if DamageModule::damage(module_accessor, 0) >= hp {
                                 // HEALTH
                                 if CRAZY_STATE[ENTRY_ID_2].dead == false {

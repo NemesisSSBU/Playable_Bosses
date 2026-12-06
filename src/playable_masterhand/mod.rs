@@ -107,6 +107,10 @@ unsafe fn reset_playable_masterhand_state(entry_id: usize) {
     reset_playable_masterhand_controls();
 }
 
+pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
+    tracked_world_masterhand(entry).map(|_| options.wol_master_hand_hp())
+}
+
 pub unsafe fn reset_match_state(entry_id: usize) {
     let entry = boss_runtime::sanitize_entry_id(entry_id);
     if crate::debug::enabled()
@@ -548,6 +552,19 @@ unsafe fn lock_player_world_masterhand_countdown(boss_boma: *mut BattleObjectMod
 }
 
 #[inline(always)]
+unsafe fn tracked_world_masterhand(entry: usize) -> Option<*mut BattleObjectModuleAccessor> {
+    if entry >= crate::MAX_FIGHTERS {
+        return None;
+    }
+    let id = BOSS_ID[entry];
+    if id == 0 || !sv_battle_object::is_active(id) {
+        return None;
+    }
+    let item = sv_battle_object::module_accessor(id);
+    is_world_masterhand_boma(item).then_some(item)
+}
+
+#[inline(always)]
 unsafe fn resolve_world_masterhand_boss(
     module_accessor: *mut BattleObjectModuleAccessor,
 ) -> *mut BattleObjectModuleAccessor {
@@ -555,12 +572,8 @@ unsafe fn resolve_world_masterhand_boss(
     if module_accessor.is_null() || entry >= 8 {
         return std::ptr::null_mut();
     }
-    let tracked_id = BOSS_ID[entry];
-    if tracked_id != 0 && sv_battle_object::is_active(tracked_id) {
-        let boss_boma = sv_battle_object::module_accessor(tracked_id);
-        if is_world_masterhand_boma(boss_boma) {
-            return boss_boma;
-        }
+    if let Some(boss_boma) = tracked_world_masterhand(entry) {
+        return boss_boma;
     }
 
     if let Some((_, id, boma)) = held_world_masterhand_item(module_accessor) {
@@ -1365,7 +1378,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         JostleModule::set_status(module_accessor, false);
-                        let hp = CONFIG.options.wol_master_hand_hp.unwrap_or(400.0);
+                        let hp = CONFIG.options.wol_master_hand_hp();
                         if DamageModule::damage(module_accessor, 0) >= hp
                             && FighterUtil::is_hp_mode(module_accessor) == false
                         {
