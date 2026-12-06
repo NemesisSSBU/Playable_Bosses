@@ -35,8 +35,6 @@ static mut DEBUG_LAST_SCALE_BITS: [u32; 8] = [u32::MAX; 8];
 static mut WOL_PREVIEW_ATTACHMENT_SIGNATURE: [u64; 8] = [0; 8];
 static mut CONTROLLER_X: f32 = 0.0;
 static mut CONTROLLER_Y: f32 = 0.0;
-static mut CONTROL_SPEED_MUL: f32 = 2.0;
-static mut CONTROL_SPEED_MUL_2: f32 = 0.05;
 const HIDDEN_HOST_SCALE: f32 = 0.0001;
 const PREVIEW_MASTERHAND_SCALE: f32 = 0.08;
 const DEFAULT_CONTROL_SPEED_MUL: f32 = 2.0;
@@ -95,8 +93,6 @@ unsafe fn reset_playable_masterhand_controls() {
     JUMP_START = false;
     CONTROLLER_X = 0.0;
     CONTROLLER_Y = 0.0;
-    CONTROL_SPEED_MUL = DEFAULT_CONTROL_SPEED_MUL;
-    CONTROL_SPEED_MUL_2 = DEFAULT_CONTROL_SPEED_MUL_2;
 }
 
 #[inline(always)]
@@ -232,11 +228,13 @@ unsafe fn ensure_preview_masterhand(module_accessor: *mut BattleObjectModuleAcce
         // the 0.0001 scale (see `ensure_boss_item_visible`), adding a rescale +
         // visibility cycle to every preview spawn -- including the Classic Mode
         // staffroll, where this function runs as the credits begin.
-        let boss_boma = boss_helpers::acquire_boss_item(
+        let Some(boss_boma) = boss_helpers::acquire_boss_item(
             module_accessor,
             &raw mut BOSS_ID,
             *ITEM_KIND_MASTERHAND,
-        );
+        ) else {
+            return;
+        };
         ModelModule::set_scale(module_accessor, HIDDEN_HOST_SCALE);
         if staffroll {
             crate::amiibo_preview::apply_classic_staffroll_item(boss_boma, "wol_master_hand");
@@ -407,14 +405,12 @@ unsafe fn log_wol_acquire_trace(step: &'static str, acquire_null: Option<bool>) 
 unsafe fn acquire_cpu_world_masterhand(
     module_accessor: *mut BattleObjectModuleAccessor,
     boss_intensity: f32,
-) -> *mut BattleObjectModuleAccessor {
+) -> Option<*mut BattleObjectModuleAccessor> {
     log_wol_acquire_trace("before_acquire", None);
     let boss_boma =
         boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, *ITEM_KIND_MASTERHAND);
-    log_wol_acquire_trace("after_acquire", Some(boss_boma.is_null()));
-    if boss_boma.is_null() {
-        return boss_boma;
-    }
+    log_wol_acquire_trace("after_acquire", Some(boss_boma.is_none()));
+    let boss_boma = boss_boma?;
     WorkModule::set_float(boss_boma, boss_intensity, *ITEM_INSTANCE_WORK_FLOAT_LEVEL);
     WorkModule::set_float(boss_boma, 1.0, *ITEM_INSTANCE_WORK_FLOAT_STRENGTH);
     WorkModule::on_flag(boss_boma, *ITEM_INSTANCE_WORK_FLAG_ANGRY);
@@ -438,13 +434,13 @@ unsafe fn acquire_cpu_world_masterhand(
         StatusModule::status_kind(boss_boma),
         ModelModule::scale(module_accessor)
     );
-    boss_boma
+    Some(boss_boma)
 }
 
 #[inline(always)]
 unsafe fn acquire_player_world_masterhand(
     module_accessor: *mut BattleObjectModuleAccessor,
-) -> *mut BattleObjectModuleAccessor {
+) -> Option<*mut BattleObjectModuleAccessor> {
     let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
     log_wol_acquire_trace("before_acquire", None);
     let boss_boma = boss_helpers::acquire_boss_item(
@@ -452,10 +448,8 @@ unsafe fn acquire_player_world_masterhand(
         &raw mut BOSS_ID,
         *ITEM_KIND_PLAYABLE_MASTERHAND,
     );
-    log_wol_acquire_trace("after_acquire", Some(boss_boma.is_null()));
-    if boss_boma.is_null() {
-        return boss_boma;
-    }
+    log_wol_acquire_trace("after_acquire", Some(boss_boma.is_none()));
+    let boss_boma = boss_boma?;
     WorkModule::set_float(
         boss_boma,
         get_boss_intensity,
@@ -470,9 +464,9 @@ unsafe fn acquire_player_world_masterhand(
     );
     WorkModule::set_float(boss_boma, 9999.0, *ITEM_INSTANCE_WORK_FLOAT_HP_MAX);
     WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
-    log_wol_acquire_trace("before_hide_host", Some(boss_boma.is_null()));
+    log_wol_acquire_trace("before_hide_host", Some(false));
     ModelModule::set_scale(module_accessor, HIDDEN_HOST_SCALE);
-    log_wol_acquire_trace("after_hide_host", Some(boss_boma.is_null()));
+    log_wol_acquire_trace("after_hide_host", Some(false));
     crate::boss_log!(
         "[PB][WOL_MH][Acquire] mode=player entry={} requested_kind={} tracked_id=0x{:x} boss_kind={} boss_status={} host_scale={:.4}",
         core::ptr::addr_of!(ENTRY_ID).read(),
@@ -482,7 +476,7 @@ unsafe fn acquire_player_world_masterhand(
         StatusModule::status_kind(boss_boma),
         ModelModule::scale(module_accessor)
     );
-    boss_boma
+    Some(boss_boma)
 }
 
 #[inline(always)]
@@ -558,25 +552,22 @@ unsafe fn resolve_world_masterhand_boss(
     module_accessor: *mut BattleObjectModuleAccessor,
 ) -> *mut BattleObjectModuleAccessor {
     let entry = boss_helpers::entry_id(module_accessor);
+    if module_accessor.is_null() || entry >= 8 {
+        return std::ptr::null_mut();
+    }
     let tracked_id = BOSS_ID[entry];
     if tracked_id != 0 && sv_battle_object::is_active(tracked_id) {
         let boss_boma = sv_battle_object::module_accessor(tracked_id);
-        if !boss_boma.is_null() {
+        if is_world_masterhand_boma(boss_boma) {
             return boss_boma;
         }
     }
 
-    if ItemModule::is_have_item(module_accessor, 0) {
-        let current_id = ItemModule::get_have_item_id(module_accessor, 0) as u32;
-        if current_id != 0 && sv_battle_object::is_active(current_id) {
-            BOSS_ID[entry] = current_id;
-            let boss_boma = sv_battle_object::module_accessor(current_id);
-            if !boss_boma.is_null() {
-                return boss_boma;
-            }
-        }
+    if let Some((_, id, boma)) = held_world_masterhand_item(module_accessor) {
+        BOSS_ID[entry] = id;
+        return boma;
     }
-
+    BOSS_ID[entry] = 0;
     std::ptr::null_mut()
 }
 
@@ -584,25 +575,18 @@ unsafe fn resolve_world_masterhand_boss(
 unsafe fn restore_world_masterhand_after_item_wipe(
     module_accessor: *mut BattleObjectModuleAccessor,
     fighter_manager: *mut smash::app::FighterManager,
-) {
+) -> Option<()> {
     if module_accessor.is_null() || !sv_information::is_ready_go() || DEAD {
-        return;
+        return Some(());
     }
     if !fighter_manager.is_null() && FighterManager::is_result_mode(fighter_manager) {
-        return;
+        return Some(());
     }
 
     let entry = boss_runtime::sanitize_entry_id(boss_helpers::entry_id(module_accessor));
     ENTRY_ID = entry;
     if !resolve_world_masterhand_boss(module_accessor).is_null() {
-        return;
-    }
-    if let Some((_, held_id, _)) = boss_helpers::held_item_by_kind(
-        module_accessor,
-        &[*ITEM_KIND_MASTERHAND, *ITEM_KIND_PLAYABLE_MASTERHAND],
-    ) {
-        BOSS_ID[entry] = held_id;
-        return;
+        return Some(());
     }
 
     ItemModule::remove_all(module_accessor);
@@ -617,9 +601,7 @@ unsafe fn restore_world_masterhand_after_item_wipe(
     } else {
         acquire_player_world_masterhand(module_accessor)
     };
-    if boss_boma.is_null() {
-        return;
-    }
+    let boss_boma = boss_boma?;
     WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
     let boss_pos = Vector3f {
         x: PostureModule::pos_x(module_accessor),
@@ -655,37 +637,32 @@ unsafe fn restore_world_masterhand_after_item_wipe(
         StatusModule::status_kind(boss_boma),
         ModelModule::scale(module_accessor)
     );
+    Some(())
 }
 
 #[inline(always)]
-unsafe fn is_world_masterhand_item_kind(kind: i32) -> bool {
-    kind == *ITEM_KIND_MASTERHAND || kind == *ITEM_KIND_PLAYABLE_MASTERHAND
+fn is_world_masterhand_item(category: i32, kind: i32) -> bool {
+    category == *BATTLE_OBJECT_CATEGORY_ITEM
+        && (kind == *ITEM_KIND_MASTERHAND || kind == *ITEM_KIND_PLAYABLE_MASTERHAND)
 }
 
 #[inline(always)]
 unsafe fn is_world_masterhand_boma(module_accessor: *mut BattleObjectModuleAccessor) -> bool {
     !module_accessor.is_null()
-        && is_world_masterhand_item_kind(smash::app::utility::get_kind(&mut *module_accessor))
+        && is_world_masterhand_item(
+            smash::app::utility::get_category(&mut *module_accessor),
+            smash::app::utility::get_kind(&mut *module_accessor),
+        )
 }
 
 #[inline(always)]
-unsafe fn held_world_masterhand_item_slot(
+unsafe fn held_world_masterhand_item(
     module_accessor: *mut BattleObjectModuleAccessor,
-) -> Option<(i32, u32)> {
-    let mut slot = 0;
-    while slot < 4 {
-        if ItemModule::is_have_item(module_accessor, slot) {
-            let item_id = ItemModule::get_have_item_id(module_accessor, slot) as u32;
-            if item_id != 0 && sv_battle_object::is_active(item_id) {
-                let item_boma = sv_battle_object::module_accessor(item_id);
-                if is_world_masterhand_boma(item_boma) {
-                    return Some((slot, item_id));
-                }
-            }
-        }
-        slot += 1;
-    }
-    None
+) -> Option<(i32, u32, *mut BattleObjectModuleAccessor)> {
+    boss_helpers::held_item_by_kind(
+        module_accessor,
+        &[*ITEM_KIND_MASTERHAND, *ITEM_KIND_PLAYABLE_MASTERHAND],
+    )
 }
 
 #[inline(always)]
@@ -733,8 +710,8 @@ unsafe fn teardown_world_masterhand_post_match_transition(
         std::ptr::null_mut()
     };
     let tracked_is_world_masterhand = is_world_masterhand_boma(tracked_boma);
-    let held_world_masterhand = held_world_masterhand_item_slot(module_accessor);
-    let held_world_masterhand_id = held_world_masterhand.map(|(_, item_id)| item_id);
+    let held_world_masterhand = held_world_masterhand_item(module_accessor);
+    let held_world_masterhand_id = held_world_masterhand.map(|(_, item_id, _)| item_id);
     let terminate_tracked_world_masterhand = tracked_is_world_masterhand
         && held_world_masterhand_id.map_or(true, |held_item_id| held_item_id != tracked_id);
     if !tracked_is_world_masterhand && held_world_masterhand.is_none() && !EXISTS_PUBLIC {
@@ -755,9 +732,8 @@ unsafe fn teardown_world_masterhand_post_match_transition(
         );
     }
 
-    if let Some((slot, held_item_id)) = held_world_masterhand {
+    if let Some((slot, held_item_id, held_boma)) = held_world_masterhand {
         if held_item_id != tracked_id {
-            let held_boma = sv_battle_object::module_accessor(held_item_id);
             if is_world_masterhand_boma(held_boma) {
                 HitModule::set_whole(held_boma, smash::app::HitStatus(*HIT_STATUS_OFF), 0);
                 StatusModule::change_status_request_from_script(
@@ -811,32 +787,13 @@ unsafe fn teardown_world_masterhand_post_match_transition(
 }
 
 #[inline(always)]
-unsafe fn update_smoothed_control_axis(current: *mut f32, stick: f32) {
-    if current.is_null() {
-        return;
-    }
-    if *current < stick * CONTROL_SPEED_MUL && *current >= 0.0 && stick > 0.0 {
-        *current += (stick * CONTROL_SPEED_MUL) * CONTROL_SPEED_MUL_2;
-    }
-    if *current > stick * CONTROL_SPEED_MUL && *current <= 0.0 && stick < 0.0 {
-        *current += (stick * CONTROL_SPEED_MUL) * CONTROL_SPEED_MUL_2;
-    }
-    if *current > 0.0 && *current != 0.0 && stick == 0.0 {
-        *current -= CONTROL_SPEED_MUL_2;
-    }
-    if *current < 0.0 && *current != 0.0 && stick == 0.0 {
-        *current += CONTROL_SPEED_MUL_2;
-    }
-    if stick == 0.0 {
-        if *current > 0.0 && *current < 0.06 {
-            *current = 0.0;
-        }
-    }
-    if *current > 0.0 && stick < 0.0 {
-        *current += (stick * CONTROL_SPEED_MUL) * CONTROL_SPEED_MUL_2;
-    }
-    if *current < 0.0 && stick > 0.0 {
-        *current += (stick * CONTROL_SPEED_MUL) * CONTROL_SPEED_MUL_2;
+fn smoothed_control_axis(current: f32, stick: f32) -> f32 {
+    let target = stick * DEFAULT_CONTROL_SPEED_MUL;
+    let step = if stick == 0.0 { 1.0 } else { target.abs() } * DEFAULT_CONTROL_SPEED_MUL_2;
+    if current < target {
+        (current + step).min(target)
+    } else {
+        (current - step).max(target)
     }
 }
 
@@ -846,12 +803,12 @@ unsafe fn apply_smoothed_playable_masterhand_input(
     boss_boma: *mut BattleObjectModuleAccessor,
     move_scale: f32,
 ) {
-    update_smoothed_control_axis(
-        &raw mut CONTROLLER_X,
+    CONTROLLER_X = smoothed_control_axis(
+        CONTROLLER_X,
         ControlModule::get_stick_x(module_accessor),
     );
-    update_smoothed_control_axis(
-        &raw mut CONTROLLER_Y,
+    CONTROLLER_Y = smoothed_control_axis(
+        CONTROLLER_Y,
         ControlModule::get_stick_y(module_accessor),
     );
     let pos = Vector3f {
@@ -1036,7 +993,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     ensure_preview_masterhand(module_accessor);
                     log_wol_preview_attachment_once(module_accessor, stage_id, ENTRY_ID);
                 } else if !boss_helpers::is_boss_passthrough_stage(stage_id) {
-                    restore_world_masterhand_after_item_wipe(module_accessor, fighter_manager);
+                    if restore_world_masterhand_after_item_wipe(module_accessor, fighter_manager).is_none() {
+                        return;
+                    }
                     if sv_information::is_ready_go() == false {
                         let entry = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = boss_helpers::needs_hidden_host_entry_init(
@@ -1075,9 +1034,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             } else {
                                 acquire_player_world_masterhand(module_accessor)
                             };
+                            let Some(boss_boma) = boss_boma else { return; };
                             start_world_masterhand_entry(boss_boma, cpu_entry);
                             // Keep the intro anchor, then finalize after native entry releases the item.
-                            ENTRY_POSITION_PENDING[ENTRY_ID] = !cpu_entry && !boss_boma.is_null();
+                            ENTRY_POSITION_PENDING[ENTRY_ID] = !cpu_entry;
                             let range = dead_range(fighter.lua_state_agent);
                             if let Some(anchor) =
                                 wol_masterhand_entry_anchor(range.x, range.y, range.z, range.w)
@@ -1161,14 +1121,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             } else {
                                 acquire_player_world_masterhand(module_accessor)
                             };
+                            let Some(boss_boma) = boss_boma else { return; };
                             start_world_masterhand_entry(boss_boma, cpu_entry);
-                            if !boss_boma.is_null() {
-                                let x = PostureModule::pos_x(module_accessor);
-                                let y = PostureModule::pos_y(module_accessor);
-                                let z = PostureModule::pos_z(module_accessor);
-                                let module_pos = Vector3f { x: x, y: y, z: z };
-                                PostureModule::set_pos(boss_boma, &module_pos);
-                            }
+                            let x = PostureModule::pos_x(module_accessor);
+                            let y = PostureModule::pos_y(module_accessor);
+                            let z = PostureModule::pos_z(module_accessor);
+                            let module_pos = Vector3f { x: x, y: y, z: z };
+                            PostureModule::set_pos(boss_boma, &module_pos);
                             if !cpu_entry {
                                 CONTROLLABLE = true;
                             }
@@ -1927,6 +1886,48 @@ pub unsafe fn frame(fighter: &mut L2CFighterCommon) {
 mod tests {
     use super::{take_pending_entry_anchor, wol_masterhand_entry_anchor};
     use smash::{lib::lua_const::*, phx::Vector4f};
+
+    #[test]
+    fn wol_flight_tracks_partial_tilt_and_reversal_without_overshoot() {
+        for sign in [1.0, -1.0] {
+            let mut speed = 0.0;
+            for (stick, target) in [
+                (sign, 2.0 * sign),
+                (0.25 * sign, 0.5 * sign),
+                (-sign, -2.0 * sign),
+                (0.0, 0.0),
+            ] {
+                for _ in 0..120 {
+                    let next = super::smoothed_control_axis(speed, stick);
+                    assert!((speed.min(target)..=speed.max(target)).contains(&next));
+                    speed = next;
+                }
+                assert_eq!(speed, target);
+            }
+        }
+    }
+
+    #[test]
+    fn wol_tracking_rejects_other_items_and_non_item_objects() {
+        for kind in [*ITEM_KIND_MASTERHAND, *ITEM_KIND_PLAYABLE_MASTERHAND] {
+            assert!(super::is_world_masterhand_item(
+                *BATTLE_OBJECT_CATEGORY_ITEM,
+                kind
+            ));
+            assert!(!super::is_world_masterhand_item(
+                *BATTLE_OBJECT_CATEGORY_FIGHTER,
+                kind
+            ));
+        }
+        assert!(!super::is_world_masterhand_item(
+            *BATTLE_OBJECT_CATEGORY_ITEM,
+            *ITEM_KIND_CRAZYHAND
+        ));
+        assert!(!super::is_world_masterhand_item(
+            *BATTLE_OBJECT_CATEGORY_ITEM,
+            *ITEM_KIND_BEAMSWORD
+        ));
+    }
 
     #[test]
     fn entry_anchor_uses_half_the_upper_center_height_of_a_camera_rectangle() {

@@ -592,6 +592,12 @@ fn result_roster_phase_index(phase: &str) -> usize {
 }
 
 #[inline(always)]
+fn should_sample_result_roster(phase: &str, last_signature: u64) -> bool {
+    // Take a live baseline, not a census of fighters being recycled on every battle frame.
+    phase != "battle" || last_signature == u64::MAX
+}
+
+#[inline(always)]
 fn result_roster_text_token(text: &str) -> u64 {
     let mut value = 0xcbf2_9ce4_8422_2325u64;
     for byte in text.bytes() {
@@ -1475,7 +1481,10 @@ pub unsafe fn reset_result_roster_diagnostics() {
 /// FighterEntry slot is enumerable; this is important because a stale logical
 /// participant can outlive its current fighter object during result setup.
 pub unsafe fn log_result_roster_snapshot(phase: &str) {
-    if !crate::debug::enabled() {
+    let phase_index = result_roster_phase_index(phase);
+    if !crate::debug::enabled()
+        || !should_sample_result_roster(phase, RESULT_ROSTER_LAST_SIGNATURE[phase_index])
+    {
         return;
     }
 
@@ -1484,7 +1493,6 @@ pub unsafe fn log_result_roster_snapshot(phase: &str) {
         return;
     }
 
-    let phase_index = result_roster_phase_index(phase);
     let mut records = [ResultRosterRecord::empty(0); MAX_FIGHTERS];
     let mut signature = result_roster_text_token(phase)
         ^ (FighterManager::total_fighter_num(fighter_manager) as u64).rotate_left(7)
@@ -2137,6 +2145,15 @@ mod tests {
     use super::{
         native_summon_candidate, RosterSnapshot, SummonEntryLifecycle, SummonEntryLifecyclePhase,
     };
+
+    #[test]
+    fn battle_roster_is_sampled_once_but_result_transitions_remain_observable() {
+        assert!(super::should_sample_result_roster("battle", u64::MAX));
+        assert!(!super::should_sample_result_roster("battle", 123));
+        for phase in ["post_match_pre_result", "result_ready", "scene_exit"] {
+            assert!(super::should_sample_result_roster(phase, 123));
+        }
+    }
 
     #[test]
     fn uninitialized_child_is_not_reported_as_retired() {

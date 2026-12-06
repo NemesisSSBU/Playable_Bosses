@@ -321,6 +321,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
 pub fn install() {
     Agent::new("koopag")
+        .on_start(crate::note_retry_host_start)
         .on_line(Main, once_per_fighter_frame)
         .install();
 }

@@ -3158,13 +3158,10 @@ pub unsafe fn reset_match_state(entry_id: usize) {
 unsafe fn acquire_master_hand_item(
     module_accessor: *mut BattleObjectModuleAccessor,
     entry_id: usize,
-) -> *mut BattleObjectModuleAccessor {
+) -> Option<*mut BattleObjectModuleAccessor> {
     let boss_boma =
-        boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, *ITEM_KIND_MASTERHAND);
+        boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, *ITEM_KIND_MASTERHAND)?;
     let _ = configure_boss_owner_mode(boss_boma, entry_id);
-    if boss_boma.is_null() {
-        return boss_boma;
-    }
     crate::boss_log!(
         "[PB][MasterHand][Acquire] entry={} tracked_id=0x{:x} boss_kind={} boss_status={} host_scale={:.4}",
         entry_id,
@@ -3173,7 +3170,7 @@ unsafe fn acquire_master_hand_item(
         StatusModule::status_kind(boss_boma),
         ModelModule::scale(module_accessor)
     );
-    boss_boma
+    Some(boss_boma)
 }
 
 #[inline(always)]
@@ -3482,13 +3479,10 @@ unsafe fn cancel_master_iron_ball(
 unsafe fn acquire_crazy_hand_item(
     module_accessor: *mut BattleObjectModuleAccessor,
     entry_id: usize,
-) -> *mut BattleObjectModuleAccessor {
+) -> Option<*mut BattleObjectModuleAccessor> {
     let boss_boma =
-        boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID_2, *ITEM_KIND_CRAZYHAND);
+        boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID_2, *ITEM_KIND_CRAZYHAND)?;
     let _ = configure_boss_owner_mode(boss_boma, entry_id);
-    if boss_boma.is_null() {
-        return boss_boma;
-    }
     crate::boss_log!(
         "[PB][CrazyHand][Acquire] entry={} tracked_id=0x{:x} boss_kind={} boss_status={} host_scale={:.4}",
         entry_id,
@@ -3497,7 +3491,7 @@ unsafe fn acquire_crazy_hand_item(
         StatusModule::status_kind(boss_boma),
         ModelModule::scale(module_accessor)
     );
-    boss_boma
+    Some(boss_boma)
 }
 
 #[inline(always)]
@@ -3566,12 +3560,12 @@ unsafe fn initialize_crazy_hand_boss(
 unsafe fn restore_master_hand_after_item_wipe(
     module_accessor: *mut BattleObjectModuleAccessor,
     fighter_manager: *mut smash::app::FighterManager,
-) {
+) -> Option<()> {
     if module_accessor.is_null() || !sv_information::is_ready_go() || MASTER_STATE[ENTRY_ID].dead {
-        return;
+        return Some(());
     }
     if !fighter_manager.is_null() && FighterManager::is_result_mode(fighter_manager) {
-        return;
+        return Some(());
     }
 
     let entry = boss_runtime::sanitize_entry_id(boss_helpers::entry_id(module_accessor));
@@ -3579,13 +3573,13 @@ unsafe fn restore_master_hand_after_item_wipe(
     let tracked_id = BOSS_ID[entry];
     if tracked_id != 0 && sv_battle_object::is_active(tracked_id) {
         boss_helpers::ensure_boss_item_visible(sv_battle_object::module_accessor(tracked_id));
-        return;
+        return Some(());
     }
     if let Some((_, held_id, _)) =
         boss_helpers::held_item_by_kind(module_accessor, &[*ITEM_KIND_MASTERHAND])
     {
         BOSS_ID[entry] = held_id;
-        return;
+        return Some(());
     }
 
     ItemModule::remove_all(module_accessor);
@@ -3593,7 +3587,7 @@ unsafe fn restore_master_hand_after_item_wipe(
     MASTER_STATE[ENTRY_ID].exists_public = true;
     MASTER_STATE[ENTRY_ID].result_spawned = false;
     MASTER_EXISTS[ENTRY_ID] = true;
-    let boss_boma = acquire_master_hand_item(module_accessor, entry);
+    let boss_boma = acquire_master_hand_item(module_accessor, entry)?;
     initialize_master_hand_boss(boss_boma, CONFIG.options.boss_difficulty.unwrap_or(10.0));
     WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
     ModelModule::set_scale(module_accessor, 0.0001);
@@ -3630,18 +3624,19 @@ unsafe fn restore_master_hand_after_item_wipe(
         boss_helpers::is_operation_cpu_entry(fighter_manager, entry),
         ModelModule::scale(module_accessor)
     );
+    Some(())
 }
 
 #[inline(always)]
 unsafe fn restore_crazy_hand_after_item_wipe(
     module_accessor: *mut BattleObjectModuleAccessor,
     fighter_manager: *mut smash::app::FighterManager,
-) {
+) -> Option<()> {
     if module_accessor.is_null() || !sv_information::is_ready_go() || CRAZY_STATE[ENTRY_ID_2].dead {
-        return;
+        return Some(());
     }
     if !fighter_manager.is_null() && FighterManager::is_result_mode(fighter_manager) {
-        return;
+        return Some(());
     }
 
     let entry = boss_runtime::sanitize_entry_id(boss_helpers::entry_id(module_accessor));
@@ -3649,13 +3644,13 @@ unsafe fn restore_crazy_hand_after_item_wipe(
     let tracked_id = BOSS_ID_2[entry];
     if tracked_id != 0 && sv_battle_object::is_active(tracked_id) {
         boss_helpers::ensure_boss_item_visible(sv_battle_object::module_accessor(tracked_id));
-        return;
+        return Some(());
     }
     if let Some((_, held_id, _)) =
         boss_helpers::held_item_by_kind(module_accessor, &[*ITEM_KIND_CRAZYHAND])
     {
         BOSS_ID_2[entry] = held_id;
-        return;
+        return Some(());
     }
 
     ItemModule::remove_all(module_accessor);
@@ -3663,7 +3658,7 @@ unsafe fn restore_crazy_hand_after_item_wipe(
     CRAZY_STATE[ENTRY_ID_2].exists_public = true;
     CRAZY_STATE[ENTRY_ID_2].result_spawned = false;
     CRAZY_EXISTS[ENTRY_ID_2] = true;
-    let boss_boma = acquire_crazy_hand_item(module_accessor, entry);
+    let boss_boma = acquire_crazy_hand_item(module_accessor, entry)?;
     initialize_crazy_hand_boss(boss_boma, CONFIG.options.boss_difficulty.unwrap_or(10.0));
     WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
     ModelModule::set_scale(module_accessor, 0.0001);
@@ -3700,6 +3695,7 @@ unsafe fn restore_crazy_hand_after_item_wipe(
         boss_helpers::is_operation_cpu_entry(fighter_manager, entry),
         ModelModule::scale(module_accessor)
     );
+    Some(())
 }
 
 #[skyline::hook(replace = MH_CHAKRAM_THROW_SUB)]
@@ -4002,7 +3998,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     {
                         ItemModule::remove_all(module_accessor);
                         ModelModule::set_scale(module_accessor, 0.0001);
-                        let boss_boma = acquire_master_hand_item(module_accessor, ENTRY_ID);
+                        let Some(boss_boma) = acquire_master_hand_item(module_accessor, ENTRY_ID) else {
+                            return;
+                        };
                         if boss_helpers::is_classic_staffroll_stage(stage_id) {
                             crate::amiibo_preview::apply_classic_staffroll_item(
                                 boss_boma,
@@ -4055,7 +4053,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                     }
                 } else if !boss_helpers::is_boss_passthrough_stage(stage_id) {
-                    restore_master_hand_after_item_wipe(module_accessor, fighter_manager);
+                    if restore_master_hand_after_item_wipe(module_accessor, fighter_manager).is_none() {
+                        return;
+                    }
                     if sv_information::is_ready_go() == false {
                         let entry = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = !hand_entrance_owns_entry(entry, false)
@@ -4092,7 +4092,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             MASTER_STATE[ENTRY_ID].result_spawned = false;
                             CRAZY_STATE[ENTRY_ID_2].result_spawned = false;
                             MASTER_EXISTS[ENTRY_ID] = true;
-                            let boss_boma = acquire_master_hand_item(module_accessor, ENTRY_ID);
+                            let Some(boss_boma) = acquire_master_hand_item(module_accessor, ENTRY_ID) else {
+                                return;
+                            };
                             initialize_master_hand_boss(boss_boma, get_boss_intensity);
                             ModelModule::set_scale(module_accessor, 0.0001);
                             let host_pos = Vector3f {
@@ -4175,7 +4177,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             MASTER_STATE[ENTRY_ID].result_spawned = false;
                             CRAZY_STATE[ENTRY_ID_2].result_spawned = false;
                             MASTER_EXISTS[ENTRY_ID] = true;
-                            let boss_boma = acquire_master_hand_item(module_accessor, ENTRY_ID);
+                            let Some(boss_boma) = acquire_master_hand_item(module_accessor, ENTRY_ID) else {
+                                return;
+                            };
                             initialize_master_hand_boss(boss_boma, get_boss_intensity);
                             ModelModule::set_scale(module_accessor, 0.0001);
                             StatusModule::change_status_request_from_script(
@@ -8469,7 +8473,9 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                     {
                         ItemModule::remove_all(module_accessor);
                         ModelModule::set_scale(module_accessor, 0.0001);
-                        let boss_boma_2 = acquire_crazy_hand_item(module_accessor, ENTRY_ID_2);
+                        let Some(boss_boma_2) = acquire_crazy_hand_item(module_accessor, ENTRY_ID_2) else {
+                            return;
+                        };
                         if boss_helpers::is_classic_staffroll_stage(stage_id) {
                             crate::amiibo_preview::apply_classic_staffroll_item(
                                 boss_boma_2,
@@ -8522,7 +8528,9 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                         }
                     }
                 } else if !boss_helpers::is_boss_passthrough_stage(stage_id) {
-                    restore_crazy_hand_after_item_wipe(module_accessor, fighter_manager);
+                    if restore_crazy_hand_after_item_wipe(module_accessor, fighter_manager).is_none() {
+                        return;
+                    }
                     if sv_information::is_ready_go() == false {
                         let entry = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = !hand_entrance_owns_entry(entry, true)
@@ -8558,7 +8566,9 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             MASTER_STATE[ENTRY_ID].result_spawned = false;
                             CRAZY_STATE[ENTRY_ID_2].result_spawned = false;
                             CRAZY_EXISTS[ENTRY_ID_2] = true;
-                            let boss_boma_2 = acquire_crazy_hand_item(module_accessor, ENTRY_ID_2);
+                            let Some(boss_boma_2) = acquire_crazy_hand_item(module_accessor, ENTRY_ID_2) else {
+                                return;
+                            };
                             initialize_crazy_hand_boss(boss_boma_2, get_boss_intensity);
                             ModelModule::set_scale(module_accessor, 0.0001);
                             let host_pos = Vector3f {
@@ -8641,7 +8651,9 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             CRAZY_STATE[ENTRY_ID_2].exists_public = true;
                             MASTER_STATE[ENTRY_ID].result_spawned = false;
                             CRAZY_STATE[ENTRY_ID_2].result_spawned = false;
-                            let boss_boma_2 = acquire_crazy_hand_item(module_accessor, ENTRY_ID_2);
+                            let Some(boss_boma_2) = acquire_crazy_hand_item(module_accessor, ENTRY_ID_2) else {
+                                return;
+                            };
                             initialize_crazy_hand_boss(boss_boma_2, get_boss_intensity);
                             ModelModule::set_scale(module_accessor, 0.0001);
                             StatusModule::change_status_request_from_script(

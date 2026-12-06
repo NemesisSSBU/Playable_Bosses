@@ -85,26 +85,28 @@ pub unsafe fn reset_match_state(entry_id: usize) {
 }
 
 #[inline(always)]
-unsafe fn restore_ganon_after_item_wipe(module_accessor: *mut BattleObjectModuleAccessor) {
+unsafe fn restore_ganon_after_item_wipe(
+    module_accessor: *mut BattleObjectModuleAccessor,
+) -> Option<()> {
     if module_accessor.is_null() || !sv_information::is_ready_go() || DEAD {
-        return;
+        return Some(());
     }
     let fighter_manager = boss_helpers::fighter_manager();
     if !fighter_manager.is_null() && FighterManager::is_result_mode(fighter_manager) {
-        return;
+        return Some(());
     }
 
     let entry = boss_runtime::sanitize_entry_id(boss_helpers::entry_id(module_accessor));
     ENTRY_ID = entry;
     let tracked_id = BOSS_ID[entry];
     if tracked_id != 0 && sv_battle_object::is_active(tracked_id) {
-        return;
+        return Some(());
     }
     if let Some((_, held_id, _)) =
         boss_helpers::held_item_by_kind(module_accessor, &[*ITEM_KIND_GANONBOSS])
     {
         BOSS_ID[entry] = held_id;
-        return;
+        return Some(());
     }
 
     ItemModule::remove_all(module_accessor);
@@ -113,7 +115,7 @@ unsafe fn restore_ganon_after_item_wipe(module_accessor: *mut BattleObjectModule
     STOP = false;
     RETURN[ENTRY_ID] = false;
     let boss_boma =
-        boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, *ITEM_KIND_GANONBOSS);
+        boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, *ITEM_KIND_GANONBOSS)?;
     let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
     WorkModule::set_float(
         boss_boma,
@@ -151,6 +153,7 @@ unsafe fn restore_ganon_after_item_wipe(module_accessor: *mut BattleObjectModule
         "[PB][Recover] entry {}: restored Ganon after item wipe",
         entry
     );
+    Some(())
 }
 
 extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
@@ -182,11 +185,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     {
                         ItemModule::remove_all(module_accessor);
                         ModelModule::set_scale(module_accessor, 0.0001);
-                        let boss_boma = boss_helpers::acquire_boss_item(
+                        let Some(boss_boma) = boss_helpers::acquire_boss_item(
                             module_accessor,
                             &raw mut BOSS_ID,
                             *ITEM_KIND_GANONBOSS,
-                        );
+                        ) else {
+                            return;
+                        };
                         if boss_helpers::is_classic_staffroll_stage(stage_id) {
                             crate::amiibo_preview::apply_classic_staffroll_item(
                                 boss_boma,
@@ -239,7 +244,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                     }
                 } else if !boss_helpers::is_boss_passthrough_stage(stage_id) {
-                    restore_ganon_after_item_wipe(module_accessor);
+                    if restore_ganon_after_item_wipe(module_accessor).is_none() {
+                        return;
+                    }
                     if sv_information::is_ready_go() == false {
                         let entry = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = boss_helpers::needs_hidden_host_entry_init(
@@ -271,11 +278,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if needs_entry_init {
                             EXISTS_PUBLIC = true;
                             RESULT_SPAWNED = false;
-                            let boss_boma = boss_helpers::acquire_boss_item(
+                            let Some(boss_boma) = boss_helpers::acquire_boss_item(
                                 module_accessor,
                                 &raw mut BOSS_ID,
                                 *ITEM_KIND_GANONBOSS,
-                            );
+                            ) else {
+                                return;
+                            };
 
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
                             WorkModule::set_float(
@@ -377,11 +386,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             ) as usize;
                             EXISTS_PUBLIC = true;
                             RESULT_SPAWNED = false;
-                            let boss_boma = boss_helpers::acquire_boss_item(
+                            let Some(boss_boma) = boss_helpers::acquire_boss_item(
                                 module_accessor,
                                 &raw mut BOSS_ID,
                                 *ITEM_KIND_GANONBOSS,
-                            );
+                            ) else {
+                                return;
+                            };
 
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
                             WorkModule::set_float(

@@ -724,6 +724,13 @@ fn promote_condensed_carrier_commit(
 }
 
 #[inline(always)]
+fn should_trace_selection_hook(slot: usize, txn_open: bool, duplicate: bool) -> bool {
+    // The shared lookup also runs throughout combat. Only raw lookups inside a
+    // selection transaction are useful here; named ambient captures have their own trace.
+    if matches!(slot, 4 | 5) { txn_open } else { !duplicate }
+}
+
+#[inline(always)]
 unsafe fn log_selection_hook(
     slot: usize,
     hook: &'static str,
@@ -743,14 +750,12 @@ unsafe fn log_selection_hook(
         ^ normalized.rotate_left(31)
         ^ info_ptr.rotate_left(47);
     let slot = slot.min(7);
-    if LAST_SELECTION_BISECT_SIGNATURE[slot] == signature {
-        // Nested lookups during an owned txn must remain visible. An ambient
-        // lookup of the same hash would otherwise suppress the SelectionHook
-        // line that proves the observation happened after begin.
-        let txn_open = PENDING_OPAQUE_SELECTION.entry_idx < MAX_FIGHTERS;
-        if !txn_open || (slot != 4 && slot != 5) {
-            return;
-        }
+    if !should_trace_selection_hook(
+        slot,
+        PENDING_OPAQUE_SELECTION.entry_idx < MAX_FIGHTERS,
+        LAST_SELECTION_BISECT_SIGNATURE[slot] == signature,
+    ) {
+        return;
     }
     LAST_SELECTION_BISECT_SIGNATURE[slot] = signature;
 
@@ -2318,7 +2323,8 @@ unsafe fn clear_persisted_selection(entry_id: usize) {
 /// alternate (Master Hand + Shield -> WOL Master Hand, Ganon + Shield ->
 /// Galleom) persists the boss that truly loaded, which is only knowable here.
 pub unsafe fn persist_selection_for_started_battle(entry_id: usize, resolved_hash: u64) {
-    if entry_id >= MAX_FIGHTERS {
+    // Ordinary All-Star opponents have no boss selection. This runs every frame.
+    if entry_id >= MAX_FIGHTERS || resolved_hash == 0 {
         return;
     }
     // Confirmation only. It persists ONLY an identity the entry's own battle
@@ -3428,6 +3434,20 @@ mod condensed_tests {
                 reason: "named_mario_selection",
             }
         );
+    }
+
+    #[test]
+    fn raw_lookup_traces_belong_to_selection_transactions_not_combat() {
+        for slot in [4, 5] {
+            for duplicate in [false, true] {
+                assert!(!super::should_trace_selection_hook(slot, false, duplicate));
+                assert!(super::should_trace_selection_hook(slot, true, duplicate));
+            }
+        }
+        for slot in [0, 1, 2, 3, 6, 7] {
+            assert!(super::should_trace_selection_hook(slot, false, false));
+            assert!(!super::should_trace_selection_hook(slot, true, true));
+        }
     }
 
     #[test]

@@ -24,6 +24,47 @@ const FIELD_ENABLE_UNKNOWN_NUMBERING_ID: Hash40 = Hash40(0x1bc5_7e4ce5);
 // NFP match key.
 const PRIVATE_VIRTUAL_BOSS_HEAD: u32 = 0x5042_0001;
 
+const FOUGHT_LOOKUP: usize = 0x151_848c;
+const FOUGHT_BRANCH: usize = FOUGHT_LOOKUP + 8;
+const FOUGHT_SIGNATURE: [u32; 3] = [0x9475_2f79, 0x7101_c01f, 0x5400_1c02];
+const SKIP_UNREPRESENTABLE_OPPONENT: u32 = 0x5400_0122;
+
+pub(crate) fn install_fought_record_fix() {
+    use skyline::hooks::{getRegionAddress, Region};
+
+    if *crate::selection::TITLE_VERSION != (13, 0, 5) {
+        return;
+    }
+    let words = unsafe {
+        let text = getRegionAddress(Region::Text) as usize;
+        let end = getRegionAddress(Region::Rodata) as usize;
+        if text == 0 || end.saturating_sub(text) < FOUGHT_BRANCH + 4 {
+            return;
+        }
+        ((text + FOUGHT_LOOKUP) as *const [u32; 3]).read_unaligned()
+    };
+    if words != FOUGHT_SIGNATURE {
+        if words
+            != [
+                FOUGHT_SIGNATURE[0],
+                FOUGHT_SIGNATURE[1],
+                SKIP_UNREPRESENTABLE_OPPONENT,
+            ]
+        {
+            println!("[PB][Amiibo] fought-record instructions differ; leaving game code unchanged");
+        }
+        return;
+    }
+    // Keep the unsigned 112-bit bounds check; only its out-of-range path skips to the next opponent.
+    match skyline::patching::Patch::in_text(FOUGHT_BRANCH).data(SKIP_UNREPRESENTABLE_OPPONENT) {
+        Ok(()) => crate::boss_log!("[PB][Amiibo] installed 13.0.5 fought-record fix"),
+        Err(err) => println!(
+            "[PB][Amiibo] could not install fought-record fix: {:?}",
+            err
+        ),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NfpMatchKey {
     pub character_id_upper: u16,
@@ -240,6 +281,32 @@ fn patch_u8_field(record: &mut ParamStruct, hash: Hash40, value: u8) -> bool {
 /// Physical donor/remap mappings preserve the template's NFP subfields. The
 /// private virtual catalog has a verified NFP match key, so its append rows
 /// replace the character variant and model-number fields explicitly.
+pub(crate) fn remap_donor_record(record: &mut ParamStruct, chara: Hash40, color: u8) -> bool {
+    let (mut chara_field, mut color_field) = (None, None);
+    for (key, value) in &mut record.0 {
+        match (*key, value) {
+            (FIELD_UI_CHARA_ID, ParamKind::Hash(v)) => {
+                if chara_field.replace(v).is_some() {
+                    return false;
+                }
+            }
+            (FIELD_DEFAULT_COLOR, ParamKind::U8(v)) => {
+                if color_field.replace(v).is_some() {
+                    return false;
+                }
+            }
+            (FIELD_UI_CHARA_ID | FIELD_DEFAULT_COLOR, _) => return false,
+            _ => {}
+        }
+    }
+    let (Some(chara_field), Some(color_field)) = (chara_field, color_field) else {
+        return false;
+    };
+    *chara_field = chara;
+    *color_field = color;
+    true
+}
+
 pub(crate) fn prepare_append_record(
     template: &ParamStruct,
     ui_amiibo_id: u64,
@@ -659,6 +726,27 @@ pub fn validation_errors() -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn fought_record_patch_keeps_the_unsigned_limit_and_skips_only_the_bit_write() {
+        let [lookup, cmp, original] = FOUGHT_SIGNATURE;
+        assert_eq!(lookup >> 26, 0b100101); // BL
+        assert_eq!(
+            FOUGHT_LOOKUP + ((lookup & 0x03ff_ffff) << 2) as usize,
+            0x326_4270
+        );
+        assert_eq!(cmp, 0x7100_001f | (112 << 10)); // CMP W0, #112
+        for (word, target) in [
+            (original, 0x151_8814),
+            (SKIP_UNREPRESENTABLE_OPPONENT, 0x151_84b8),
+        ] {
+            assert_eq!(word & 0xff00_001f, 0x5400_0002); // B.HS
+            assert_eq!(
+                FOUGHT_BRANCH + (((word >> 5) & 0x7ffff) << 2) as usize,
+                target
+            );
+        }
+    }
+
     fn verified_test_record(
         is_valid: bool,
         character_id_upper: u16,
@@ -695,6 +783,32 @@ mod tests {
         ParamList(vec![ParamKind::Struct(verified_test_record(
             true, 0, 0, 0, true,
         ))])
+    }
+
+    #[test]
+    fn donor_remap_is_atomic_even_when_another_row_is_committed() {
+        let donor = verified_test_record(true, 1, 2, 3, false);
+        let marx = Hash40::new("ui_chara_marx");
+        for key in [FIELD_DEFAULT_COLOR, FIELD_UI_CHARA_ID] {
+            for malformed in [None, Some(ParamKind::I32(7)), field(&donor, key).cloned()] {
+                let mut bad = donor.clone();
+                match malformed {
+                    None => bad.0.retain(|(k, _)| *k != key),
+                    Some(ParamKind::I32(n)) => {
+                        bad.0.iter_mut().find(|(k, _)| *k == key).unwrap().1 = ParamKind::I32(n)
+                    }
+                    Some(duplicate) => bad.0.push((key, duplicate)),
+                }
+                let mut rows = [bad.clone(), donor.clone()];
+                assert!(!remap_donor_record(&mut rows[0], marx, 3));
+                assert!(remap_donor_record(&mut rows[1], marx, 3));
+                assert_eq!(rows[0], bad);
+                let mut expected = donor.clone();
+                assert!(patch_hash40_field(&mut expected, FIELD_UI_CHARA_ID, marx));
+                assert!(patch_u8_field(&mut expected, FIELD_DEFAULT_COLOR, 3));
+                assert_eq!(rows[1], expected);
+            }
+        }
     }
 
     #[test]

@@ -56,6 +56,7 @@ static mut BOSS_LIFECYCLE_GENERATION: [u32; 8] = [0; 8];
 static mut BOSS_LIFECYCLE_PHASE: [u8; 8] = [0; 8];
 static mut BOSS_LIFECYCLE_LAST_SIGNATURE: [u64; 8] = [u64::MAX; 8];
 static mut LAST_STARTED_BOSS_STAGE_BY_ENTRY: [i32; MAX_FIGHTERS] = [i32::MIN; MAX_FIGHTERS];
+static mut STARTED_RETRY_HOST: [Option<u32>; MAX_FIGHTERS] = [None; MAX_FIGHTERS];
 static mut CLASSIC_CLEAR_CAMERA_ANCHORS: [ClassicClearCameraAnchor; MAX_FIGHTERS] =
     [ClassicClearCameraAnchor::EMPTY; MAX_FIGHTERS];
 
@@ -314,6 +315,31 @@ fn should_reset_boss_runtime_for_new_round(
     stale_result_state || fighter_load_boundary
 }
 
+unsafe extern "C" fn note_retry_host_start(fighter: &mut L2CFighterCommon) {
+    let host = fighter.module_accessor;
+    if !host.is_null() {
+        let entry = boss_helpers::entry_id(host);
+        if entry < MAX_FIGHTERS {
+            // Record the native host start, never create or inspect battle items here.
+            STARTED_RETRY_HOST[entry] =
+                POST_MATCH_TRACKING_INVALIDATED[entry].then_some((*host).battle_object_id);
+        }
+    }
+}
+
+fn take_retry_host_start(pending: &mut Option<u32>, host_id: u32, clear: bool) -> bool {
+    if !clear || *pending != Some(host_id) {
+        return false;
+    }
+    *pending = None;
+    true
+}
+
+fn is_pause_retry_wait(had_go: bool, stale: bool, same_battle_stage: bool, status: i32, previous: i32) -> bool {
+    had_go && !stale && same_battle_stage && status == *FIGHTER_STATUS_KIND_WAIT
+        && previous == *FIGHTER_STATUS_KIND_NONE
+}
+
 #[inline(always)]
 unsafe fn reset_stale_match_generation_if_new_round(
     module_accessor: *mut smash::app::BattleObjectModuleAccessor,
@@ -322,11 +348,18 @@ unsafe fn reset_stale_match_generation_if_new_round(
     ready_go: bool,
     result_mode: bool,
 ) -> bool {
-    if module_accessor.is_null() || result_mode {
+    if module_accessor.is_null() {
         return false;
     }
 
     let entry = entry_id.min(MAX_FIGHTERS - 1);
+    let host_id = (*module_accessor).battle_object_id;
+    if result_mode || ready_go {
+        take_retry_host_start(&mut STARTED_RETRY_HOST[entry], host_id, true);
+    }
+    if result_mode {
+        return false;
+    }
     let fighter_load_boundary = selection::consume_fighter_load_boundary(entry);
     if ready_go && !fighter_load_boundary {
         return false;
@@ -339,6 +372,19 @@ unsafe fn reset_stale_match_generation_if_new_round(
         || POST_MATCH_TRACKING_INVALIDATED[entry]
         || RESULT_MODE_SEEN[entry];
     let last_started_stage = LAST_STARTED_BOSS_STAGE_BY_ENTRY[entry];
+    // Pause Retry reinitializes the status history before the old fight ever
+    // reports an end. An ordinary return to WAIT has a previous status.
+    let pause_retry_wait = !ready_go && fighter_status == *FIGHTER_STATUS_KIND_WAIT
+        && is_pause_retry_wait(
+            BOSS_HAD_READY_GO[entry], stale_result_state,
+            last_started_stage == stage_id && stage_id != boss_helpers::STAGE_ID_RESULT
+                && !boss_helpers::is_boss_nonbattle_stage(stage_id),
+            fighter_status, StatusModule::prev_status_kind(module_accessor, 0),
+        );
+    if pause_retry_wait {
+        // Discard old item IDs without dereferencing them in the new fight.
+        invalidate_boss_tracking_during_native_teardown(module_accessor, entry);
+    }
     let stage_transition_after_teardown = is_classic_stage_transition_after_teardown(
         POST_MATCH_TRACKING_INVALIDATED[entry],
         last_started_stage,
@@ -372,14 +418,22 @@ unsafe fn reset_stale_match_generation_if_new_round(
     } else {
         NEW_ROUND_IDLE_FRAMES[entry] = 0;
     }
-    let replay_boundary =
-        idle_pre_match && NEW_ROUND_IDLE_FRAMES[entry] >= NEW_ROUND_IDLE_FRAMES_REQUIRED;
+    // Results-screen Retry can start its new host after teardown, in WAIT or FALL.
+    let retry_countdown = !ready_go && POST_MATCH_TRACKING_INVALIDATED[entry]
+        && !RESULT_MODE_SEEN[entry]
+        && (fighter_status == *FIGHTER_STATUS_KIND_WAIT || fighter_status == *FIGHTER_STATUS_KIND_FALL)
+        && last_started_stage == stage_id
+        && stage_id != boss_helpers::STAGE_ID_RESULT
+        && !boss_helpers::is_boss_nonbattle_stage(stage_id);
+    let fresh_retry_idle = take_retry_host_start(&mut STARTED_RETRY_HOST[entry], host_id, retry_countdown);
+    let replay_boundary = fresh_retry_idle
+        || (idle_pre_match && NEW_ROUND_IDLE_FRAMES[entry] >= NEW_ROUND_IDLE_FRAMES_REQUIRED);
 
     if !is_verified_new_round_boundary(
-        stale_result_state,
+        stale_result_state || pause_retry_wait,
         entry_status,
         rebirth_after_result,
-        replay_boundary,
+        replay_boundary || pause_retry_wait,
         suppressed_entry_boundary,
         stage_transition_after_teardown,
         fighter_load_boundary,
@@ -387,6 +441,7 @@ unsafe fn reset_stale_match_generation_if_new_round(
         return false;
     }
     NEW_ROUND_IDLE_FRAMES[entry] = 0;
+    STARTED_RETRY_HOST[entry] = None;
     let reset_reason = if fighter_load_boundary {
         "verified_fighter_load"
     } else if entry_status {
@@ -395,6 +450,10 @@ unsafe fn reset_stale_match_generation_if_new_round(
         "rebirth_after_result"
     } else if stage_transition_after_teardown {
         "classic_stage_transition"
+    } else if pause_retry_wait {
+        "pause_retry_fresh_wait"
+    } else if fresh_retry_idle {
+        "retry_host_start"
     } else {
         "replay_idle_pre_match"
     };
@@ -402,7 +461,7 @@ unsafe fn reset_stale_match_generation_if_new_round(
 
     let previous_phase = lifecycle_phase_name(BOSS_LIFECYCLE_PHASE[entry]);
     let reset_runtime =
-        should_reset_boss_runtime_for_new_round(stale_result_state, fighter_load_boundary);
+        should_reset_boss_runtime_for_new_round(stale_result_state || pause_retry_wait, fighter_load_boundary);
     // Suppression alone was armed by cleanup that already reset the old round.
     // Preserve any new boss and variant acquired during DEMO before ENTRY.
     if reset_runtime {
@@ -2106,7 +2165,6 @@ impl BossCssOption {
         Self::Galleom,
         Self::WolMasterHand,
     ];
-    #[cfg(test)]
     const ALL: [Self; 11] = [
         Self::MasterHand,
         Self::CrazyHand,
@@ -2258,7 +2316,15 @@ fn apply_giga_bowser_css_options(
 ) {
     if !standalone_enabled {
         hide_standalone_css_row(charroot);
-    } else if !condensed_enabled {
+        return;
+    }
+    // A selectable Koopag otherwise joins All-Star's CPU waves. Leave the
+    // playable fighter_kind and any other roster mod's corps mapping alone.
+    let corps = to_hash40("fighter_kind_corps");
+    if read_hash40_field(charroot, corps) == Some(to_hash40("fighter_kind_koopag")) {
+        patch_hash40_field(charroot, corps, Hash40(0));
+    }
+    if !condensed_enabled {
         // Koopag already has native c00..c07; keep his own name/layout maps.
         patch_u8_field(charroot, to_hash40("color_num"), 8);
     }
@@ -2617,19 +2683,14 @@ fn callback_amiibo(hash: u64, mut data: &mut [u8]) -> Option<usize> {
                 );
                 continue;
             }
-            let patched_ui_chara_id = patch_hash40_field(
+            if !amiibo::remap_donor_record(
                 record,
-                ui_chara_id_hash,
                 to_hash40(mapping.identity.ui_chara_id),
-            );
-            let patched_default_color =
-                patch_u8_field(record, default_color_hash, mapping.default_color);
-            if !(patched_ui_chara_id && patched_default_color) {
+                mapping.default_color,
+            ) {
                 crate::boss_log!(
-                    "[PB][Amiibo] rejected {}: existing record fields were incomplete ui_chara_id={} default_color={}",
-                    mapping.identity.name,
-                    patched_ui_chara_id,
-                    patched_default_color
+                    "[PB][Amiibo] rejected {}: donor must have one Hash40 ui_chara_id and one U8 default_color; row unchanged",
+                    mapping.identity.name
                 );
                 continue;
             }
@@ -2765,22 +2826,11 @@ fn callback_amiibo(hash: u64, mut data: &mut [u8]) -> Option<usize> {
         return Some(original_size);
     }
 
-    let written_size = {
-        let mut writer = std::io::Cursor::new(&mut *data);
-        write_stream(&mut writer, &root).map(|_| writer.position() as usize)
-    };
-    let written_size = match written_size {
+    let written_size = match write_ui_db_bytes(data, &root) {
         Ok(written_size) => written_size,
-        Err(error) => {
-            if load_original_file(hash, &mut data).is_none() {
-                crate::boss_log!(
-                    "[PB][Amiibo] failed to restore the original ui_amiibo_db.prc after a write error; failing closed"
-                );
-                return None;
-            }
+        Err(reason) => {
             crate::boss_log!(
-                "[PB][Amiibo] failed to write patched ui_amiibo_db.prc: {:?}",
-                error
+                "[PB][Amiibo] ui_amiibo_db.prc action=preserve_original reason={}", reason
             );
             return Some(original_size);
         }
@@ -3040,21 +3090,15 @@ fn patch_ui_layout_db(hash: u64, data: &mut [u8], mode: UiLayoutPatchMode) -> Op
         return Some(original_size);
     }
 
-    let written_size = {
-        let mut writer = std::io::Cursor::new(&mut *data);
-        match write_stream(&mut writer, &root) {
-            Ok(()) => writer.position() as usize,
-            Err(error) => {
-                crate::boss_log!(
-                    "[PB][UILayoutPatch] phase=failed mode={} reason=write_error error={:?}",
-                    mode.name(),
-                    error
-                );
-                if load_original_file(hash, &mut *data).is_none() {
-                    return None;
-                }
-                return Some(original_size);
-            }
+    let written_size = match write_ui_db_bytes(data, &root) {
+        Ok(size) => size,
+        Err(reason) => {
+            crate::boss_log!(
+                "[PB][UILayoutPatch] phase=failed mode={} action=preserve_original reason={}",
+                mode.name(),
+                reason
+            );
+            return Some(original_size);
         }
     };
 
@@ -3102,6 +3146,72 @@ fn callback_koopag_condensed_layout(hash: u64, data: &mut [u8]) -> Option<usize>
     patch_ui_layout_db(hash, data, UiLayoutPatchMode::KoopagAndCondensed)
 }
 
+fn patch_ui_db_bytes(
+    data: &mut [u8],
+    original_size: usize,
+    patch: impl FnOnce(&mut ParamList) -> bool,
+) -> Result<usize, &'static str> {
+    let original = data.get(..original_size).ok_or("buffer_too_small")?;
+    let mut root =
+        prc::read_stream(&mut std::io::Cursor::new(original)).map_err(|_| "parse_error")?;
+    let rows = root
+        .0
+        .iter_mut()
+        .find(|(key, _)| *key == to_hash40("db_root"))
+        .and_then(|(_, value)| value.try_into_mut::<ParamList>().ok())
+        .ok_or("missing_or_invalid_db_root")?;
+    if !patch(rows) {
+        return Ok(original_size);
+    }
+
+    write_ui_db_bytes(data, &root)
+}
+
+// Never expose a partially serialized database to ARCropolis.
+fn write_ui_db_bytes(data: &mut [u8], root: &ParamStruct) -> Result<usize, &'static str> {
+    let mut writer = std::io::Cursor::new(Vec::new());
+    write_stream(&mut writer, root).map_err(|_| "write_error")?;
+    let output = writer.into_inner();
+    let destination = data.get_mut(..output.len()).ok_or("output_too_large")?;
+    destination.copy_from_slice(&output);
+    Ok(output.len())
+}
+
+fn patch_ui_db(
+    hash: u64,
+    data: &mut [u8],
+    patch: impl FnOnce(&mut ParamList) -> bool,
+) -> Option<usize> {
+    let original_size = load_original_file(hash, &mut *data)?;
+    if original_size > data.len() {
+        return None;
+    }
+    match patch_ui_db_bytes(data, original_size, patch) {
+        Ok(size) => {
+            crate::boss_log!(
+                "[PB][UIDatabase] hash=0x{:x} original_size={} written_size={} reservation={}",
+                hash, original_size, size, data.len()
+            );
+            Some(size)
+        }
+        Err(reason) => {
+            crate::boss_log!(
+                "[PB][UIDatabase] hash=0x{:x} action=preserve_original reason={}",
+                hash,
+                reason
+            );
+            Some(original_size)
+        }
+    }
+}
+
+fn find_chara_row_mut<'a>(rows: &'a mut ParamList, name: &str) -> Option<&'a mut ParamStruct> {
+    rows.0
+        .iter_mut()
+        .find(|row| struct_hash40_field_matches(row, to_hash40("ui_chara_id"), to_hash40(name)))
+        .and_then(|row| row.try_into_mut::<ParamStruct>().ok())
+}
+
 // Giga Bowser
 
 fn patch_koopag_save_slot(target_row: &mut ParamStruct, rows: &ParamList) -> bool {
@@ -3120,29 +3230,17 @@ fn patch_koopag_save_slot(target_row: &mut ParamStruct, rows: &ParamList) -> boo
     }
 }
 
-#[arc_callback]
-fn callback_koopag(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let original_size = reader.position() as usize;
-
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-
+fn patch_koopag(db_root_list: &mut ParamList) -> bool {
     let ui_chara_id_hash = to_hash40("ui_chara_id");
     let target_chara_id = to_hash40("ui_chara_koopag");
     let fighter_kind_hash = to_hash40("fighter_kind");
     let fighter_kind_koopag = to_hash40("fighter_kind_koopag");
 
-    let Some(target_index) = db_root_list
-        .0
-        .iter()
-        .position(|param| struct_hash40_field_matches(param, ui_chara_id_hash, target_chara_id))
-    else {
+    let Some(target_index) = db_root_list.0.iter().position(|param| {
+        struct_hash40_field_matches(param, ui_chara_id_hash, target_chara_id)
+    }) else {
         crate::boss_log!("[PB][CSSChara] ui_chara_db missing target row ui_chara_koopag");
-        return Some(original_size);
+        return false;
     };
 
     let Some(mut target_row) = db_root_list
@@ -3154,7 +3252,7 @@ fn callback_koopag(hash: u64, mut data: &mut [u8]) -> Option<usize> {
         crate::boss_log!(
             "[PB][CSSChara] ui_chara_db target row ui_chara_koopag was not a ParamStruct"
         );
-        return Some(original_size);
+        return false;
     };
 
     // Keep Koopag's identity: cloning Bowser's row previously redirected
@@ -3196,90 +3294,79 @@ fn callback_koopag(hash: u64, mut data: &mut [u8]) -> Option<usize> {
         condensed_css_enabled(),
     );
 
-    db_root_list.0[target_index] = ParamKind::Struct(target_row);
     crate::boss_log!(
-        "[PB][CSSChara] patched ui_chara_koopag in place fighter_kind_source={} color_start_index=unchanged original_ui_chara_hash=unchanged bowser_save_slot_inherited={}",
+        "[PB][CSSChara] patched ui_chara_koopag in place fighter_kind_source={} color_start_index=unchanged original_ui_chara_hash=unchanged bowser_save_slot_inherited={} corps_kind={:?}",
         fighter_kind_source,
-        save_slot_inherited
+        save_slot_inherited,
+        read_hash40_field(&target_row, to_hash40("fighter_kind_corps")).map(|kind| kind.0)
     );
+    db_root_list.0[target_index] = ParamKind::Struct(target_row);
     amiibo_preview::log_ui_chara_db_boundary(
         "ui_chara_koopag",
         "fighter_kind_koopag",
         "fighter:koopag",
     );
 
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    Some(writer.position() as usize)
+    true
 }
 
 // Master Hand
 
-#[arc_callback]
-fn callback_masterhand(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let original_size = reader.position() as usize;
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
+fn patch_masterhand(db_root_list: &mut ParamList) -> bool {
     let ui_chara_id_hash = to_hash40("ui_chara_id");
-    let carrier_index = db_root_list
-        .0
-        .iter()
-        .position(|param| {
-            struct_hash40_field_matches(
-                param,
-                ui_chara_id_hash,
-                to_hash40(CONDENSED_CARRIER_UI_CHARA),
-            )
-        })
-        .expect("ui_chara_db must contain ui_chara_masterhand");
-    let mut charroot = db_root_list.0[carrier_index]
-        .try_into_ref::<ParamStruct>()
-        .unwrap()
-        .clone();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 118;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 87;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() =
-                to_hash40("vc_narration_characall_masterhand");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-    });
+    let Some(carrier_index) = db_root_list.0.iter().position(|param| {
+        struct_hash40_field_matches(
+            param,
+            ui_chara_id_hash,
+            to_hash40(CONDENSED_CARRIER_UI_CHARA),
+        )
+    }) else {
+        crate::boss_log!(
+            "[PB][CSSChara] action=preserve_original missing_row=ui_chara_masterhand"
+        );
+        return false;
+    };
+    let Ok(carrier) = db_root_list.0[carrier_index].try_into_ref::<ParamStruct>() else {
+        return false;
+    };
+    let mut charroot = carrier.clone();
+    patch_bool_field(&mut charroot, to_hash40("can_select"), true);
+    patch_bool_field(&mut charroot, to_hash40("is_boss"), true);
+    patch_bool_field(&mut charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(&mut charroot, to_hash40("disp_order"), 118);
+    patch_i8_field(&mut charroot, to_hash40("skill_list_order"), 87);
+    patch_i8_field(&mut charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        &mut charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_masterhand"),
+    );
+    patch_hash40_field(
+        &mut charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
+    patch_hash40_field(
+        &mut charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        &mut charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_smashbros"),
+    );
     patch_css_selector_fields(&mut charroot, "ui_chara_masterhand", 0x160);
     if condensed_css_enabled() {
         let mario_row = db_root_list
             .0
             .iter()
             .find(|param| {
-                struct_hash40_field_matches(param, ui_chara_id_hash, to_hash40("ui_chara_mario"))
+                struct_hash40_field_matches(
+                    param,
+                    ui_chara_id_hash,
+                    to_hash40("ui_chara_mario"),
+                )
             })
             .and_then(|param| param.try_into_ref::<ParamStruct>().ok())
             .cloned();
@@ -3341,886 +3428,561 @@ fn callback_masterhand(hash: u64, mut data: &mut [u8]) -> Option<usize> {
         "fighter_kind_mario",
         "item:masterhand",
     );
-    let mut writer = std::io::Cursor::new(data);
-    if let Err(error) = write_stream(&mut writer, &root) {
-        crate::boss_log!(
-            "[PB][CondensedBossCSS] ui_chara_db write failed: {:?}",
-            error
-        );
-        return Some(original_size);
-    }
-    Some(writer.position() as usize)
+    true
 }
 
 // Crazy Hand
 
-#[arc_callback]
-fn callback_crazyhand(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_crazyhand")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 119;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 88;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() =
-                to_hash40("vc_narration_characall_crazyhand");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_crazyhand(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_crazyhand") else {
+        crate::boss_log!(
+            "[PB][CSSChara] action=preserve_original missing_row=ui_chara_crazyhand"
+        );
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(charroot, to_hash40("disp_order"), 119);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 88);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_crazyhand"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_smashbros"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_crazyhand", 0x169);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::CrazyHand.ui_chara_id(),
         BossCssOption::CrazyHand.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
 // Dharkon
 
-#[arc_callback]
-fn callback_dharkon(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_darz")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 120;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 89;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("vc_narration_characall_darz");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_dharkon(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_darz") else {
+        crate::boss_log!("[PB][CSSChara] action=preserve_original missing_row=ui_chara_darz");
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(charroot, to_hash40("disp_order"), 120);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 89);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_darz"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_smashbros"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_darz", 0x19A);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::Dharkon.ui_chara_id(),
         BossCssOption::Dharkon.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
 // Galeem
 
-#[arc_callback]
-fn callback_galeem(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_kiila")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 121;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 90;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("vc_narration_characall_kiila");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_galeem(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_kiila") else {
+        crate::boss_log!("[PB][CSSChara] action=preserve_original missing_row=ui_chara_kiila");
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(charroot, to_hash40("disp_order"), 121);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 90);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_kiila"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_smashbros"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_kiila", 0x18F);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::Galeem.ui_chara_id(),
         BossCssOption::Galeem.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
 // Marx
 
-#[arc_callback]
-fn callback_marx(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_marx")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 122;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 91;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("vc_narration_characall_marx");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_kirby");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_marx(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_marx") else {
+        crate::boss_log!("[PB][CSSChara] action=preserve_original missing_row=ui_chara_marx");
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(charroot, to_hash40("disp_order"), 122);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 91);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_marx"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_kirby"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_marx", 0x180);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::Marx.ui_chara_id(),
         BossCssOption::Marx.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
 // Ganon
 
-#[arc_callback]
-fn callback_ganon(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_ganonboss")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 123;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 92;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() =
-                to_hash40("vc_narration_characall_ganonboss");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_zelda");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_ganon(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_ganonboss") else {
+        crate::boss_log!(
+            "[PB][CSSChara] action=preserve_original missing_row=ui_chara_ganonboss"
+        );
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(charroot, to_hash40("disp_order"), 123);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 92);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_ganonboss"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_zelda"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_ganonboss", 0x172);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::Ganon.ui_chara_id(),
         BossCssOption::Ganon.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
 // Dracula
 
-#[arc_callback]
-fn callback_dracula(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_dracula")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 124;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 93;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("vc_narration_characall_dracula");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_castlevania");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_dracula(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_dracula") else {
+        crate::boss_log!(
+            "[PB][CSSChara] action=preserve_original missing_row=ui_chara_dracula"
+        );
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(charroot, to_hash40("disp_order"), 124);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 93);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_dracula"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_castlevania"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_dracula", 0x175);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::Dracula.ui_chara_id(),
         BossCssOption::Dracula.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
 // Galleom
 
-#[arc_callback]
-fn callback_galleom(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_galleom")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 125;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 94;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("vc_narration_characall_galleom");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_galleom(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_galleom") else {
+        crate::boss_log!(
+            "[PB][CSSChara] action=preserve_original missing_row=ui_chara_galleom"
+        );
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(charroot, to_hash40("disp_order"), 125);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 94);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_galleom"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_smashbros"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_galleom", 0x16F);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::Galleom.ui_chara_id(),
         BossCssOption::Galleom.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
 // Rathalos
 
-#[arc_callback]
-fn callback_rathalos(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_lioleus")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = false;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 126;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 95;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("vc_narration_characall_rathalos");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_rathalos(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_lioleus") else {
+        crate::boss_log!(
+            "[PB][CSSChara] action=preserve_original missing_row=ui_chara_lioleus"
+        );
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), false);
+    patch_i8_field(charroot, to_hash40("disp_order"), 126);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 95);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_rathalos"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_smashbros"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_lioleus", 0x188);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::Rathalos.ui_chara_id(),
         BossCssOption::Rathalos.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
 // WOL Master Hand
 
-#[arc_callback]
-fn callback_wolmh(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_chara_mewtwo_masterhand")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("is_hidden_boss") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 127;
-        }
-        if *hash == to_hash40("skill_list_order") {
-            *param.try_into_mut::<i8>().unwrap() = 96;
-        }
-        if *hash == to_hash40("save_no") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("fighter_kind") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_kind_mario");
-        }
-        if *hash == to_hash40("characall_label_c00") {
-            *param.try_into_mut::<Hash40>().unwrap() =
-                to_hash40("vc_narration_characall_masterhandwol2");
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-        if *hash == to_hash40("fighter_type") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("fighter_type_normal");
-        }
-    });
+fn patch_wolmh(db_root_list: &mut ParamList) -> bool {
+    let Some(charroot) = find_chara_row_mut(db_root_list, "ui_chara_mewtwo_masterhand") else {
+        crate::boss_log!(
+            "[PB][CSSChara] action=preserve_original missing_row=ui_chara_mewtwo_masterhand"
+        );
+        return false;
+    };
+    patch_bool_field(charroot, to_hash40("can_select"), true);
+    patch_bool_field(charroot, to_hash40("is_boss"), true);
+    patch_bool_field(charroot, to_hash40("is_hidden_boss"), true);
+    patch_i8_field(charroot, to_hash40("disp_order"), 127);
+    patch_i8_field(charroot, to_hash40("skill_list_order"), 96);
+    patch_i8_field(charroot, to_hash40("save_no"), 0);
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_kind"),
+        to_hash40("fighter_kind_mario"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("characall_label_c00"),
+        to_hash40("vc_narration_characall_masterhandwol2"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("ui_series_id"),
+        to_hash40("ui_series_smashbros"),
+    );
+    patch_hash40_field(
+        charroot,
+        to_hash40("fighter_type"),
+        to_hash40("fighter_type_normal"),
+    );
     patch_css_selector_fields(charroot, "ui_chara_mewtwo_masterhand", 0x1A6);
     apply_item_boss_css_visibility(
         charroot,
         BossCssOption::WolMasterHand.ui_chara_id(),
         BossCssOption::WolMasterHand.standalone_enabled(&CONFIG.options),
     );
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+    true
 }
 
-// UNLOCKS HIDDEN MAPS
-
-#[arc_callback]
-fn callback_map_1(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_stage_boss_final2")
+fn enabled_boss_rows(
+    opts: &config::Options,
+    mappings: &[amiibo::ConfiguredBossAmiibo],
+) -> Vec<BossCssOption> {
+    BossCssOption::ALL
+        .into_iter()
+        .filter(|boss| {
+            let mapped = mappings.iter().any(|m| m.identity.key == boss.amiibo_key());
+            let custom = opts.custom_css.unwrap_or(false);
+            let enabled = boss.standalone_enabled(opts);
+            if *boss == BossCssOption::GigaBowser {
+                should_install_giga_bowser_db_callback(custom, enabled, mapped)
+            } else {
+                should_install_item_boss_db_callback(
+                    opts.condense_bosses_into_single_slot(),
+                    custom,
+                    opts.detect_character_name.unwrap_or(false),
+                    enabled,
+                    mapped,
+                )
+            }
         })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("is_usable") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-    });
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+        .collect()
 }
 
-#[arc_callback]
-fn callback_map_2(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_stage_boss_final3")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("is_usable") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-    });
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
-}
+static BOSS_DB_ROWS: once_cell::sync::OnceCell<Vec<BossCssOption>> =
+    once_cell::sync::OnceCell::new();
 
 #[arc_callback]
-fn callback_map_3(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_stage_boss_ganon")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
+fn callback_boss_roster(hash: u64, data: &mut [u8]) -> Option<usize> {
+    let bosses = BOSS_DB_ROWS.get()?;
+    patch_ui_db(hash, data, |rows| {
+        let mut changed = false;
+        for boss in bosses {
+            changed |= match boss {
+                BossCssOption::GigaBowser => patch_koopag(rows),
+                BossCssOption::MasterHand => patch_masterhand(rows),
+                BossCssOption::CrazyHand => patch_crazyhand(rows),
+                BossCssOption::Dharkon => patch_dharkon(rows),
+                BossCssOption::Galeem => patch_galeem(rows),
+                BossCssOption::Marx => patch_marx(rows),
+                BossCssOption::Ganon => patch_ganon(rows),
+                BossCssOption::Dracula => patch_dracula(rows),
+                BossCssOption::Galleom => patch_galleom(rows),
+                BossCssOption::Rathalos => patch_rathalos(rows),
+                BossCssOption::WolMasterHand => patch_wolmh(rows),
+            };
         }
-        if *hash == to_hash40("is_usable") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_zelda");
-        }
-    });
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+        changed
+    })
+}
+
+fn enabled_stage_rows(
+    opts: &config::Options,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    [
+        (
+            opts.final2_stage,
+            "ui_stage_boss_final2",
+            "ui_series_smashbros",
+        ),
+        (
+            opts.final3_stage,
+            "ui_stage_boss_final3",
+            "ui_series_smashbros",
+        ),
+        (opts.ganon_stage, "ui_stage_boss_ganon", "ui_series_zelda"),
+        (
+            opts.rathalos_stage,
+            "ui_stage_boss_rathalos",
+            "ui_series_smashbros",
+        ),
+        (opts.marx_stage, "ui_stage_boss_marx", "ui_series_kirby"),
+        (
+            opts.galleom_stage,
+            "ui_stage_boss_galleom",
+            "ui_series_smashbros",
+        ),
+        (
+            opts.dracula_stage,
+            "ui_stage_boss_dracula",
+            "ui_series_castlevania",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, id, series)| enabled.unwrap_or(true).then_some((id, series)))
+}
+
+fn patch_stage_rows(rows: &mut ParamList, opts: &config::Options) -> bool {
+    let mut changed = false;
+    let stage_id = to_hash40("ui_stage_id");
+    for (id, series) in enabled_stage_rows(opts) {
+        let id = to_hash40(id);
+        let Some(row) = rows
+            .0
+            .iter_mut()
+            .find(|row| struct_hash40_field_matches(row, stage_id, id))
+            .and_then(|row| row.try_into_mut::<ParamStruct>().ok())
+        else {
+            continue;
+        };
+        changed |= patch_i8_field(row, to_hash40("disp_order"), 0);
+        changed |= patch_bool_field(row, to_hash40("is_usable"), true);
+        changed |= patch_bool_field(row, to_hash40("can_select"), true);
+        changed |= patch_hash40_field(row, to_hash40("ui_series_id"), to_hash40(series));
+    }
+    changed
 }
 
 #[arc_callback]
-fn callback_map_4(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_stage_boss_rathalos")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("is_usable") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-    });
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
+fn callback_boss_stages(hash: u64, data: &mut [u8]) -> Option<usize> {
+    patch_ui_db(hash, data, |rows| patch_stage_rows(rows, &CONFIG.options))
 }
 
-#[arc_callback]
-fn callback_map_5(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_stage_boss_marx")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("is_usable") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_kirby");
-        }
-    });
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
-}
-
-#[arc_callback]
-fn callback_map_6(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_stage_boss_galleom")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("is_usable") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_smashbros");
-        }
-    });
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
-}
-
-#[arc_callback]
-fn callback_map_7(hash: u64, mut data: &mut [u8]) -> Option<usize> {
-    load_original_file(hash, &mut data);
-    let mut reader = std::io::Cursor::new(&mut data);
-    let mut root = prc::read_stream(&mut reader).unwrap();
-    let (db_root_hash, db_root) = &mut root.0[0];
-    assert_eq!(*db_root_hash, to_hash40("db_root"));
-    let db_root_list = db_root.try_into_mut::<ParamList>().unwrap();
-    let charroot = db_root_list
-        .0
-        .iter_mut()
-        .find(|param| {
-            let ui_chara_struct = param.try_into_ref::<ParamStruct>().unwrap();
-            let (_, ui_chara_id) = &ui_chara_struct.0[0];
-            let ui_chara_hash = ui_chara_id.try_into_ref::<Hash40>().unwrap();
-            *ui_chara_hash == to_hash40("ui_stage_boss_dracula")
-        })
-        .unwrap()
-        .try_into_mut::<ParamStruct>()
-        .unwrap();
-    charroot.0.iter_mut().for_each(|(hash, param)| {
-        if *hash == to_hash40("disp_order") {
-            *param.try_into_mut::<i8>().unwrap() = 0;
-        }
-        if *hash == to_hash40("is_usable") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("can_select") {
-            *param.try_into_mut::<bool>().unwrap() = true;
-        }
-        if *hash == to_hash40("ui_series_id") {
-            *param.try_into_mut::<Hash40>().unwrap() = to_hash40("ui_series_castlevania");
-        }
-    });
-    let mut writer = std::io::Cursor::new(data);
-    write_stream(&mut writer, &root).unwrap();
-    return Some(writer.position() as usize);
-}
-
-// ARCropolis callback buffer needs to be >= the largest patched PRC in load order.
-// Logs showed ui_chara_db.prc around 0x9D3280, so keep comfortable headroom.
+// Other roster mods can supply larger PRCs. Keep their existing headroom.
 const MAX_FILE_SIZE: usize = 0x00C00000;
 // Condensed mode expands ui_layout_db and must share one callback transaction
 // with Giga Bowser instead of registering two independent full-file writers.
 const MAX_UI_LAYOUT_FILE_SIZE: usize = 0x01000000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UiDbReservations {
+    roster_and_stage: usize,
+    amiibo: usize,
+    layout: usize,
+}
+
+fn ui_db_reservations(
+    version: (u16, u16, u16),
+    custom_css: bool,
+    condensed: bool,
+    mods: &std::path::Path,
+) -> UiDbReservations {
+    fn bundled_only(mods: &std::path::Path) -> std::io::Result<bool> {
+        for entry in std::fs::read_dir(mods)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() && entry.file_name() != "Bosses" {
+                return Ok(false);
+            }
+        }
+        for entry in std::fs::read_dir(mods.join("Bosses/ui/param"))? {
+            if entry?.file_name().to_string_lossy().eq_ignore_ascii_case("database") {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    if !custom_css && !condensed && bundled_only(mods).unwrap_or(false) {
+        // ARCropolis also registers these as decompressed file sizes. Standalone
+        // 13.0.5 roster and stage output measured 34,833 and 16,245 bytes.
+        return UiDbReservations {
+            roster_and_stage: if version == (13, 0, 5) { 1 << 20 } else { MAX_FILE_SIZE },
+            amiibo: 1 << 20,
+            layout: 2 << 20,
+        };
+    }
+    UiDbReservations {
+        roster_and_stage: MAX_FILE_SIZE,
+        amiibo: MAX_FILE_SIZE,
+        layout: MAX_UI_LAYOUT_FILE_SIZE,
+    }
+}
 
 #[cfg(not(test))]
 #[skyline::main(name = "comp_boss")]
@@ -4230,35 +3992,12 @@ pub fn main() {
     amiibo_preview::install_nro_trace();
     let condensed_css = opts.condense_bosses_into_single_slot();
     let custom_css = opts.custom_css.unwrap_or(false);
-    let detect_character_name = opts.detect_character_name.unwrap_or(false);
-    let giga_bowser_css = BossCssOption::GigaBowser.standalone_enabled(opts);
-    let final2_stage = opts.final2_stage.unwrap_or(true);
-    let final3_stage = opts.final3_stage.unwrap_or(true);
-    let ganon_stage = opts.ganon_stage.unwrap_or(true);
-    let rathalos_stage = opts.rathalos_stage.unwrap_or(true);
-    let marx_stage = opts.marx_stage.unwrap_or(true);
-    let galleom_stage = opts.galleom_stage.unwrap_or(true);
-    let dracula_stage = opts.dracula_stage.unwrap_or(true);
-    let amiibo_mappings = amiibo::configured_mappings();
-    let amiibo_has = |key: &str| {
-        amiibo_mappings
-            .iter()
-            .any(|mapping| mapping.identity.key == key)
-    };
-    let install_item_boss_db = |boss: BossCssOption| {
-        should_install_item_boss_db_callback(
-            condensed_css,
-            custom_css,
-            detect_character_name,
-            boss.standalone_enabled(opts),
-            amiibo_has(boss.amiibo_key()),
-        )
-    };
-    let install_giga_bowser_db = should_install_giga_bowser_db_callback(
-        custom_css,
-        giga_bowser_css,
-        amiibo_has(BossCssOption::GigaBowser.amiibo_key()),
+    let capacities = ui_db_reservations(
+        *selection::TITLE_VERSION, custom_css, condensed_css,
+        std::path::Path::new("sd:/ultimate/mods"),
     );
+    let giga_bowser_css = BossCssOption::GigaBowser.standalone_enabled(opts);
+    let amiibo_mappings = amiibo::configured_mappings();
     let install_giga_bowser_layout = should_install_giga_bowser_layout(custom_css, giga_bowser_css);
     // The viewer's identity handoff is runtime behavior, not debug-only
     // instrumentation. Populate its allowlist before any selection hook can
@@ -4308,6 +4047,7 @@ pub fn main() {
     }
 
     Agent::new("mario")
+        .on_start(note_retry_host_start)
         .on_line(Main, mario_boss_dispatch_frame)
         .install();
     // Repopulate the per-entry selection cache from disk before anything can
@@ -4315,6 +4055,7 @@ pub fn main() {
     // Light map resolves to the Mario host until the player visits the CSS.
     unsafe { selection::restore_persisted_selections() };
     selection::install();
+    amiibo::install_fought_record_fix();
 
     mastercrazy::install();
     // Always install the koopag agent. Amiibo preview scale and result-camera
@@ -4324,79 +4065,33 @@ pub fn main() {
     gigabowser::install();
 
     if !amiibo_mappings.is_empty() {
-        callback_amiibo::install("ui/param/database/ui_amiibo_db.prc", MAX_FILE_SIZE);
+        callback_amiibo::install("ui/param/database/ui_amiibo_db.prc", capacities.amiibo);
     }
 
-    if install_giga_bowser_db {
-        callback_koopag::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-
-    if install_item_boss_db(BossCssOption::MasterHand) {
-        callback_masterhand::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::CrazyHand) {
-        callback_crazyhand::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::Dharkon) {
-        callback_dharkon::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::Galeem) {
-        callback_galeem::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::Dracula) {
-        callback_dracula::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::Marx) {
-        callback_marx::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::Ganon) {
-        callback_ganon::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::Galleom) {
-        callback_galleom::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::Rathalos) {
-        callback_rathalos::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
-    }
-    if install_item_boss_db(BossCssOption::WolMasterHand) {
-        callback_wolmh::install("ui/param/database/ui_chara_db.prc", MAX_FILE_SIZE);
+    if !BOSS_DB_ROWS
+        .get_or_init(|| enabled_boss_rows(opts, &amiibo_mappings))
+        .is_empty()
+    {
+        callback_boss_roster::install("ui/param/database/ui_chara_db.prc", capacities.roster_and_stage);
     }
     match UiLayoutPatchMode::for_features(install_giga_bowser_layout, condensed_css) {
         Some(UiLayoutPatchMode::Koopag) => callback_koopag_layout::install(
             "ui/param/database/ui_layout_db.prc",
-            MAX_UI_LAYOUT_FILE_SIZE,
+            capacities.layout,
         ),
         Some(UiLayoutPatchMode::Condensed) => callback_condensed_boss_layout::install(
             "ui/param/database/ui_layout_db.prc",
-            MAX_UI_LAYOUT_FILE_SIZE,
+            capacities.layout,
         ),
         Some(UiLayoutPatchMode::KoopagAndCondensed) => callback_koopag_condensed_layout::install(
             "ui/param/database/ui_layout_db.prc",
-            MAX_UI_LAYOUT_FILE_SIZE,
+            capacities.layout,
         ),
         None => {}
     }
 
-    if final2_stage {
-        callback_map_1::install("ui/param/database/ui_stage_db.prc", MAX_FILE_SIZE);
-    }
-    if final3_stage {
-        callback_map_2::install("ui/param/database/ui_stage_db.prc", MAX_FILE_SIZE);
-    }
-    if ganon_stage {
-        callback_map_3::install("ui/param/database/ui_stage_db.prc", MAX_FILE_SIZE);
-    }
-    if rathalos_stage {
-        callback_map_4::install("ui/param/database/ui_stage_db.prc", MAX_FILE_SIZE);
-    }
-    if marx_stage {
-        callback_map_5::install("ui/param/database/ui_stage_db.prc", MAX_FILE_SIZE);
-    }
-    if galleom_stage {
-        callback_map_6::install("ui/param/database/ui_stage_db.prc", MAX_FILE_SIZE);
-    }
-    if dracula_stage {
-        callback_map_7::install("ui/param/database/ui_stage_db.prc", MAX_FILE_SIZE);
+    if enabled_stage_rows(opts).next().is_some() {
+        callback_boss_stages::install("ui/param/database/ui_stage_db.prc", capacities.roster_and_stage);
     }
 }
 
@@ -4406,6 +4101,30 @@ mod classic_clear_camera_tests {
         is_classic_stage_transition_after_teardown, is_verified_new_round_boundary,
         should_reset_boss_runtime_for_new_round, BossTransitionPhase, ClassicClearCameraAnchor,
     };
+
+    #[test]
+    fn pause_retry_requires_a_new_status_history_on_the_started_stage() {
+        use smash::lib::lua_const::*;
+        let check = super::is_pause_retry_wait;
+        let (wait, none, fall) = (*FIGHTER_STATUS_KIND_WAIT, *FIGHTER_STATUS_KIND_NONE, *FIGHTER_STATUS_KIND_FALL);
+        assert!(check(true, false, true, wait, none));
+        assert!(!check(true, false, true, wait, fall));
+        assert!(!check(true, false, true, fall, none));
+        assert!(!check(false, false, true, wait, none));
+        assert!(!check(true, true, true, wait, none));
+        assert!(!check(true, false, false, wait, none));
+    }
+
+    #[test]
+    fn retry_host_start_is_consumed_only_once_by_its_fighter() {
+        // Entry zero can have native object ID zero, including after Retry.
+        let mut pending = Some(0);
+        // Do not consume the result retry until it is safe to use this host.
+        assert!(!super::take_retry_host_start(&mut pending, 0, false));
+        assert!(!super::take_retry_host_start(&mut pending, 0x10000, true));
+        assert!(super::take_retry_host_start(&mut pending, 0, true));
+        assert!(!super::take_retry_host_start(&mut pending, 0, true));
+    }
 
     #[test]
     fn spirit_capture_returns_before_boss_dispatch_and_transition_cleanup() {
@@ -4556,6 +4275,261 @@ mod classic_clear_camera_tests {
 }
 
 #[cfg(test)]
+mod chara_db_callback_tests {
+    use super::*;
+
+    #[test]
+    fn small_database_reservations_require_the_unmodified_standalone_roster() {
+        let mods = std::env::temp_dir().join(format!("pb-reservations-{}", std::process::id()));
+        let params = mods.join("Bosses/ui/param");
+        let legacy = UiDbReservations {
+            roster_and_stage: MAX_FILE_SIZE, amiibo: MAX_FILE_SIZE, layout: MAX_UI_LAYOUT_FILE_SIZE,
+        };
+        let capacities = |custom, condensed| ui_db_reservations((13, 0, 5), custom, condensed, &mods);
+        assert_eq!(capacities(false, false), legacy); // Cannot inspect the mod tree.
+        std::fs::create_dir_all(&params).unwrap();
+        let standalone = UiDbReservations {
+            roster_and_stage: 1 << 20, amiibo: 1 << 20, layout: 2 << 20,
+        };
+        assert_eq!(capacities(false, false), standalone);
+        for version in [(13, 0, 4), (13, 0, 6)] {
+            assert_eq!(
+                ui_db_reservations(version, false, false, &mods),
+                UiDbReservations { roster_and_stage: MAX_FILE_SIZE, ..standalone }
+            );
+        }
+        assert_eq!(capacities(true, false), legacy);
+        assert_eq!(capacities(false, true), legacy);
+        std::fs::create_dir(params.join("database")).unwrap();
+        assert_eq!(capacities(false, false), legacy);
+        std::fs::remove_dir(params.join("database")).unwrap();
+        std::fs::create_dir(mods.join("AnotherMod")).unwrap();
+        assert_eq!(capacities(false, false), legacy);
+        std::fs::remove_dir_all(mods).unwrap();
+    }
+
+    #[test]
+    fn combined_roster_uses_only_rows_required_by_the_configuration() {
+        let mut opts: config::Options = toml::from_str("").unwrap();
+        assert_eq!(enabled_boss_rows(&opts, &[]), BossCssOption::ALL);
+        opts.marx_css = Some(false);
+        assert!(!enabled_boss_rows(&opts, &[]).contains(&BossCssOption::Marx));
+        opts.custom_css = Some(true);
+        assert!(enabled_boss_rows(&opts, &[]).is_empty());
+        opts.condense_bosses_into_single_slot = Some(true);
+        assert_eq!(enabled_boss_rows(&opts, &[]), BossCssOption::ITEM_BACKED);
+    }
+
+    #[test]
+    fn stage_lookup_uses_the_named_id_not_the_first_hash() {
+        let stage = to_hash40("ui_stage_boss_marx");
+        let stage_id = to_hash40("ui_stage_id");
+        let select = to_hash40("can_select");
+        let alias = (to_hash40("alias"), ParamKind::Hash(stage));
+        let row = |id| {
+            ParamKind::Struct(ParamStruct(vec![
+                alias.clone(),
+                (select, ParamKind::Bool(false)),
+                (stage_id, id),
+            ]))
+        };
+        let foreign = row(ParamKind::Hash(to_hash40("other_stage")));
+        let malformed = row(ParamKind::I32(7));
+        let mut rows = ParamList(vec![
+            foreign.clone(),
+            malformed.clone(),
+            row(ParamKind::Hash(stage)),
+        ]);
+        assert!(patch_stage_rows(&mut rows, &toml::from_str("").unwrap()));
+        assert_eq!(rows.0[0], foreign);
+        assert_eq!(rows.0[1], malformed);
+        let patched = rows.0[2].try_into_ref::<ParamStruct>().unwrap();
+        assert_eq!(read_bool_field(patched, select), Some(true));
+        assert_eq!(patched.0[0], alias);
+    }
+
+    #[test]
+    fn stage_transaction_updates_multiple_rows_but_not_disabled_or_foreign_ones() {
+        let opts = toml::from_str("MARX_STAGE = false").unwrap();
+        let stage = |id: &str| {
+            ParamKind::Struct(ParamStruct(vec![
+                (to_hash40("ui_stage_id"), ParamKind::Hash(to_hash40(id))),
+                (to_hash40("disp_order"), ParamKind::I8(-1)),
+                (to_hash40("is_usable"), ParamKind::Bool(false)),
+                (to_hash40("can_select"), ParamKind::Bool(false)),
+                (to_hash40("ui_series_id"), ParamKind::Hash(to_hash40("old"))),
+            ]))
+        };
+        let mut rows = ParamList(vec![
+            stage("ui_stage_boss_ganon"),
+            stage("ui_stage_boss_marx"),
+            ParamKind::I32(123),
+            stage("ui_stage_boss_dracula"),
+            stage("custom_stage"),
+        ]);
+        let original = rows.clone();
+        assert!(patch_stage_rows(&mut rows, &opts));
+        for (i, series) in [(0, "ui_series_zelda"), (3, "ui_series_castlevania")] {
+            let row = rows.0[i].try_into_ref::<ParamStruct>().unwrap();
+            assert_eq!(row.0[1].1, ParamKind::I8(0));
+            assert_eq!(row.0[2].1, ParamKind::Bool(true));
+            assert_eq!(row.0[3].1, ParamKind::Bool(true));
+            assert_eq!(row.0[4].1, ParamKind::Hash(to_hash40(series)));
+        }
+        for i in [1, 2, 4] {
+            assert_eq!(rows.0[i], original.0[i]);
+        }
+    }
+
+    fn encode(root: &ParamStruct) -> Vec<u8> {
+        let mut writer = std::io::Cursor::new(Vec::new());
+        write_stream(&mut writer, root).unwrap();
+        writer.into_inner()
+    }
+
+    fn fixture() -> ParamStruct {
+        // Other mods may reorder fields or prepend unrelated records.
+        ParamStruct(vec![
+            (to_hash40("other_mod"), ParamKind::I32(42)),
+            (
+                to_hash40("db_root"),
+                ParamKind::List(ParamList(vec![
+                    ParamKind::Bool(false),
+                    ParamKind::Struct(ParamStruct(vec![
+                        (to_hash40("can_select"), ParamKind::Bool(false)),
+                        (to_hash40("disp_order"), ParamKind::I8(-1)),
+                        (
+                            to_hash40("ui_chara_id"),
+                            ParamKind::Hash(to_hash40("ui_chara_crazyhand")),
+                        ),
+                        (to_hash40("custom_field"), ParamKind::I32(73)),
+                    ])),
+                ])),
+            ),
+        ])
+    }
+
+    #[test]
+    fn reordered_database_and_row_fields_preserve_unrelated_data() {
+        let original = fixture();
+        let mut data = encode(&original);
+        let original_size = data.len();
+        data.resize(original_size + 512, 0);
+        let written = patch_ui_db_bytes(&mut data, original_size, |rows| {
+            let row = find_chara_row_mut(rows, "ui_chara_crazyhand").unwrap();
+            assert!(patch_bool_field(row, to_hash40("can_select"), true));
+            assert!(patch_i8_field(row, to_hash40("disp_order"), 119));
+            true
+        })
+        .unwrap();
+        let mut expected = original;
+        let rows = expected.0[1].1.try_into_mut::<ParamList>().unwrap();
+        let row = find_chara_row_mut(rows, "ui_chara_crazyhand").unwrap();
+        patch_bool_field(row, to_hash40("can_select"), true);
+        patch_i8_field(row, to_hash40("disp_order"), 119);
+        assert_eq!(
+            prc::read_stream(&mut std::io::Cursor::new(&data[..written])).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn missing_boss_preserves_database_byte_for_byte() {
+        let mut data = encode(&fixture());
+        let original = data.clone();
+        assert_eq!(
+            patch_ui_db_bytes(&mut data, original.len(), |rows| {
+                find_chara_row_mut(rows, "ui_chara_masterhand").is_some()
+            }),
+            Ok(original.len())
+        );
+        assert_eq!(data, original);
+    }
+
+    #[test]
+    fn missing_or_wrong_type_root_preserves_database() {
+        for root in [
+            ParamStruct(vec![]),
+            ParamStruct(vec![(to_hash40("db_root"), ParamKind::Bool(false))]),
+        ] {
+            let mut data = encode(&root);
+            let original = data.clone();
+            assert_eq!(
+                patch_ui_db_bytes(&mut data, original.len(), |_| panic!("invalid schema")),
+                Err("missing_or_invalid_db_root")
+            );
+            assert_eq!(data, original);
+        }
+    }
+
+    #[test]
+    fn unreadable_input_and_invalid_size_never_run_the_patch() {
+        for (mut data, original_size, error) in [
+            (vec![0; 32], 32, "parse_error"),
+            (vec![0; 32], 33, "buffer_too_small"),
+            (vec![], 0, "parse_error"),
+        ] {
+            let original = data.clone();
+            assert_eq!(
+                patch_ui_db_bytes(&mut data, original_size, |_| panic!("invalid input")),
+                Err(error)
+            );
+            assert_eq!(data, original);
+        }
+    }
+
+    #[test]
+    fn shared_db_writer_commits_only_complete_output() {
+        let root = fixture();
+        let expected = encode(&root);
+        let mut data = vec![0xa5; expected.len() + 1];
+        assert_eq!(
+            write_ui_db_bytes(&mut data[..expected.len() - 1], &root),
+            Err("output_too_large")
+        );
+        assert!(data.iter().all(|&byte| byte == 0xa5));
+        assert_eq!(
+            write_ui_db_bytes(&mut data[..expected.len()], &root),
+            Ok(expected.len())
+        );
+        assert_eq!(&data[..expected.len()], &expected);
+        assert_eq!(data[expected.len()], 0xa5);
+    }
+
+    #[test]
+    fn oversized_output_does_not_partially_overwrite_input() {
+        let mut data = encode(&fixture());
+        let original = data.clone();
+        assert_eq!(
+            patch_ui_db_bytes(&mut data, original.len(), |rows| {
+                rows.0.push(ParamKind::Str("long added record".repeat(100)));
+                true
+            }),
+            Err("output_too_large")
+        );
+        assert_eq!(data, original);
+    }
+
+    #[test]
+    fn unexpected_field_types_are_not_unwrapped_or_retyped() {
+        let mut row = ParamStruct(vec![
+            (to_hash40("can_select"), ParamKind::I32(1)),
+            (to_hash40("disp_order"), ParamKind::Bool(false)),
+            (to_hash40("fighter_kind"), ParamKind::I8(0)),
+        ]);
+        let original = row.clone();
+        assert!(!patch_bool_field(&mut row, to_hash40("can_select"), true));
+        assert!(!patch_i8_field(&mut row, to_hash40("disp_order"), 119));
+        assert!(!patch_hash40_field(
+            &mut row,
+            to_hash40("fighter_kind"),
+            to_hash40("fighter_kind_mario")
+        ));
+        assert_eq!(row, original);
+    }
+}
+
+#[cfg(test)]
 mod condensed_css_tests {
     use super::*;
     use std::collections::BTreeMap;
@@ -4601,6 +4575,34 @@ mod condensed_css_tests {
 
                 apply_giga_bowser_css_options(&mut row, standalone_enabled, condensed_enabled);
                 assert_eq!(row, expected, "repeated callbacks must be idempotent");
+            }
+        }
+    }
+
+    #[test]
+    fn giga_excluded_from_cpu_waves_without_changing_playable_kind() {
+        let corps = to_hash40("fighter_kind_corps");
+        let fighter = to_hash40("fighter_kind");
+        let giga = to_hash40("fighter_kind_koopag");
+        let bowser = to_hash40("fighter_kind_koopa");
+        for enabled in [false, true] {
+            for condensed in [false, true] {
+                for starting in [giga, bowser, Hash40(0)] {
+                    let mut row = ParamStruct(vec![
+                        (fighter, ParamKind::Hash(giga)),
+                        (corps, ParamKind::Hash(starting)),
+                    ]);
+                    let expected = if enabled && starting == giga {
+                        Hash40(0)
+                    } else {
+                        starting
+                    };
+                    for _ in 0..2 {
+                        apply_giga_bowser_css_options(&mut row, enabled, condensed);
+                        assert_eq!(read_hash40_field(&row, fighter), Some(giga));
+                        assert_eq!(read_hash40_field(&row, corps), Some(expected));
+                    }
+                }
             }
         }
     }
@@ -5532,6 +5534,19 @@ mod condensed_css_tests {
     }
 
     #[test]
+    fn classic_route_assets_are_registered_once_at_their_actual_paths() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Bosses");
+        let manifest = std::fs::read_to_string(root.join("config.json")).unwrap();
+        for stem in ["masterhand", "crazyhand", "darz", "kiila", "lioleus", "galleom",
+                     "dracula", "marx", "ganonboss", "mewtwo_masterhand", "koopag"] {
+            let path = format!("ui/param/standard/standard_route_{stem}.prc");
+            assert!(root.join(&path).is_file(), "{path}");
+            assert_manifest_path_once(&manifest, &path);
+        }
+        assert!(!manifest.contains("ui/replace/standard/standard_route_"));
+    }
+
+    #[test]
     fn stage_and_giga_bowser_assets_remain_installable() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest = std::fs::read_to_string(root.join("Bosses/config.json"))
@@ -5546,7 +5561,7 @@ mod condensed_css_tests {
             assert_manifest_path_once(&manifest, relative_path);
         }
 
-        for family in [1, 2] {
+        for family in [1, 2, 3, 4] {
             for stage in [
                 "final1",
                 "final2",
@@ -5565,6 +5580,15 @@ mod condensed_css_tests {
                     "missing stage UI asset {relative_path}"
                 );
                 assert_manifest_path_once(&manifest, &relative_path);
+                if family >= 3 {
+                    let data = std::fs::read(root.join("Bosses").join(&relative_path)).unwrap();
+                    let texture = parse_single_texture_bntx(&data);
+                    assert_eq!(texture.name, format!("stage_{family}_bossstage_{stage}"));
+                    let normal = std::fs::read(root.join(format!(
+                        "Bosses/ui/replace/stage/stage_2/stage_2_bossstage_{stage}.bntx"
+                    ))).unwrap();
+                    assert_eq!(bntx_texture_payload(&data), bntx_texture_payload(&normal));
+                }
             }
         }
     }

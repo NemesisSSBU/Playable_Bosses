@@ -108,26 +108,28 @@ unsafe fn preview_item_slot_snapshot(
 }
 
 #[inline(always)]
-unsafe fn restore_rathalos_after_item_wipe(module_accessor: *mut BattleObjectModuleAccessor) {
+unsafe fn restore_rathalos_after_item_wipe(
+    module_accessor: *mut BattleObjectModuleAccessor,
+) -> Option<()> {
     if module_accessor.is_null() || !sv_information::is_ready_go() || DEAD {
-        return;
+        return Some(());
     }
     let fighter_manager = boss_helpers::fighter_manager();
     if !fighter_manager.is_null() && FighterManager::is_result_mode(fighter_manager) {
-        return;
+        return Some(());
     }
 
     let entry = boss_runtime::sanitize_entry_id(boss_helpers::entry_id(module_accessor));
     ENTRY_ID = entry;
     let tracked_id = BOSS_ID[entry];
     if tracked_id != 0 && sv_battle_object::is_active(tracked_id) {
-        return;
+        return Some(());
     }
     if let Some((_, held_id, _)) =
         boss_helpers::held_item_by_kind(module_accessor, &[*ITEM_KIND_LIOLEUSBOSS])
     {
         BOSS_ID[entry] = held_id;
-        return;
+        return Some(());
     }
 
     ItemModule::remove_all(module_accessor);
@@ -135,7 +137,7 @@ unsafe fn restore_rathalos_after_item_wipe(module_accessor: *mut BattleObjectMod
     RESULT_SPAWNED = false;
     STOP = false;
     let boss_boma =
-        boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, *ITEM_KIND_LIOLEUSBOSS);
+        boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, *ITEM_KIND_LIOLEUSBOSS)?;
     let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
     WorkModule::set_float(
         boss_boma,
@@ -195,6 +197,7 @@ unsafe fn restore_rathalos_after_item_wipe(module_accessor: *mut BattleObjectMod
         "[PB][Recover] entry {}: restored Rathalos after item wipe",
         entry
     );
+    Some(())
 }
 
 extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
@@ -263,11 +266,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 *ITEM_KIND_LIOLEUSBOSS,
                             );
                         }
-                        let boss_boma = boss_helpers::acquire_boss_item(
+                        let Some(boss_boma) = boss_helpers::acquire_boss_item(
                             module_accessor,
                             &raw mut BOSS_ID,
                             *ITEM_KIND_LIOLEUSBOSS,
-                        );
+                        ) else {
+                            return;
+                        };
                         if boss_helpers::is_classic_staffroll_stage(stage_id) {
                             crate::amiibo_preview::apply_classic_staffroll_item(
                                 boss_boma, "rathalos",
@@ -353,7 +358,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                     }
                 } else if !boss_helpers::is_boss_passthrough_stage(stage_id) {
-                    restore_rathalos_after_item_wipe(module_accessor);
+                    if restore_rathalos_after_item_wipe(module_accessor).is_none() {
+                        return;
+                    }
                     if sv_information::is_ready_go() == false {
                         let entry = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = boss_helpers::needs_hidden_host_entry_init(
@@ -384,11 +391,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if needs_entry_init {
                             EXISTS_PUBLIC = true;
                             RESULT_SPAWNED = false;
-                            let boss_boma = boss_helpers::acquire_boss_item(
+                            let Some(boss_boma) = boss_helpers::acquire_boss_item(
                                 module_accessor,
                                 &raw mut BOSS_ID,
                                 *ITEM_KIND_LIOLEUSBOSS,
-                            );
+                            ) else {
+                                return;
+                            };
 
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
                             WorkModule::set_float(
@@ -488,11 +497,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             ) as usize;
                             EXISTS_PUBLIC = true;
                             RESULT_SPAWNED = false;
-                            let boss_boma = boss_helpers::acquire_boss_item(
+                            let Some(boss_boma) = boss_helpers::acquire_boss_item(
                                 module_accessor,
                                 &raw mut BOSS_ID,
                                 *ITEM_KIND_LIOLEUSBOSS,
-                            );
+                            ) else {
+                                return;
+                            };
 
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
                             WorkModule::set_float(

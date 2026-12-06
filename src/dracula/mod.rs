@@ -61,43 +61,39 @@ pub unsafe fn reset_match_state(entry_id: usize) {
 }
 
 #[inline(always)]
-unsafe fn restore_dracula_after_item_wipe(module_accessor: *mut BattleObjectModuleAccessor) {
+unsafe fn restore_dracula_after_item_wipe(
+    module_accessor: *mut BattleObjectModuleAccessor,
+) -> Option<()> {
     if module_accessor.is_null() || !sv_information::is_ready_go() || DEAD[ENTRY_ID] {
-        return;
+        return Some(());
     }
     let fighter_manager = boss_helpers::fighter_manager();
     if !fighter_manager.is_null() && FighterManager::is_result_mode(fighter_manager) {
-        return;
+        return Some(());
     }
 
     let entry = boss_helpers::entry_id(module_accessor).min(7);
     ENTRY_ID = entry;
     let tracked_id = BOSS_ID[entry];
     if tracked_id != 0 && sv_battle_object::is_active(tracked_id) {
-        return;
+        return Some(());
     }
 
-    let expected_kinds = if TRANSFORMED_MODE[ENTRY_ID] {
-        [*ITEM_KIND_DRACULA2, *ITEM_KIND_DRACULA]
+    let item_kind = if TRANSFORMED_MODE[ENTRY_ID] {
+        *ITEM_KIND_DRACULA2
     } else {
-        [*ITEM_KIND_DRACULA, *ITEM_KIND_DRACULA2]
+        *ITEM_KIND_DRACULA
     };
-    if let Some((_, held_id, _)) = boss_helpers::held_item_by_kind(module_accessor, &expected_kinds)
-    {
+    if let Some((_, held_id, _)) = boss_helpers::held_item_by_kind(module_accessor, &[item_kind]) {
         BOSS_ID[entry] = held_id;
-        return;
+        return Some(());
     }
 
     ItemModule::remove_all(module_accessor);
     EXISTS_PUBLIC[ENTRY_ID] = true;
     RESULT_SPAWNED[ENTRY_ID] = false;
     STOP[ENTRY_ID] = false;
-    let item_kind = if TRANSFORMED_MODE[ENTRY_ID] {
-        *ITEM_KIND_DRACULA2
-    } else {
-        *ITEM_KIND_DRACULA
-    };
-    let boss_boma = boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, item_kind);
+    let boss_boma = boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, item_kind)?;
     let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
     WorkModule::set_int(
         boss_boma,
@@ -158,6 +154,7 @@ unsafe fn restore_dracula_after_item_wipe(module_accessor: *mut BattleObjectModu
         entry,
         transformed_mode
     );
+    Some(())
 }
 
 unsafe fn set_dracula_item_collision(
@@ -252,11 +249,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     {
                         ItemModule::remove_all(module_accessor);
                         ModelModule::set_scale(module_accessor, 0.0001);
-                        let boss_boma = boss_helpers::acquire_boss_item(
+                        let Some(boss_boma) = boss_helpers::acquire_boss_item(
                             module_accessor,
                             &raw mut BOSS_ID,
                             *ITEM_KIND_DRACULA2,
-                        );
+                        ) else {
+                            return;
+                        };
                         if boss_helpers::is_classic_staffroll_stage(stage_id) {
                             crate::amiibo_preview::apply_classic_staffroll_item(
                                 boss_boma, "dracula",
@@ -308,7 +307,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                     }
                 } else if !boss_helpers::is_boss_passthrough_stage(stage_id) {
-                    restore_dracula_after_item_wipe(module_accessor);
+                    if restore_dracula_after_item_wipe(module_accessor).is_none() {
+                        return;
+                    }
                     if sv_information::is_ready_go() == false {
                         let entry = boss_helpers::entry_id(module_accessor).min(7);
                         let needs_entry_init = boss_helpers::needs_hidden_host_entry_init(
@@ -339,11 +340,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if needs_entry_init {
                             EXISTS_PUBLIC[ENTRY_ID] = true;
                             RESULT_SPAWNED[ENTRY_ID] = false;
-                            let boss_boma = boss_helpers::acquire_boss_item(
+                            let Some(boss_boma) = boss_helpers::acquire_boss_item(
                                 module_accessor,
                                 &raw mut BOSS_ID,
                                 *ITEM_KIND_DRACULA,
-                            );
+                            ) else {
+                                return;
+                            };
 
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
                             WorkModule::set_int(
@@ -446,11 +449,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             ) as usize;
                             EXISTS_PUBLIC[ENTRY_ID] = true;
                             RESULT_SPAWNED[ENTRY_ID] = false;
-                            let boss_boma = boss_helpers::acquire_boss_item(
+                            let Some(boss_boma) = boss_helpers::acquire_boss_item(
                                 module_accessor,
                                 &raw mut BOSS_ID,
                                 *ITEM_KIND_DRACULA,
-                            );
+                            ) else {
+                                return;
+                            };
 
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
                             WorkModule::set_int(
@@ -1339,11 +1344,16 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 *FIGHTER_STATUS_KIND_WAIT,
                                 true,
                             );
-                            let boss_boma = boss_helpers::acquire_boss_item(
+                            // Phase one is already in standby; retry phase two if item creation fails.
+                            TRANSFORMED_MODE[ENTRY_ID] = true;
+                            let Some(boss_boma) = boss_helpers::acquire_boss_item(
                                 module_accessor,
                                 &raw mut BOSS_ID,
                                 *ITEM_KIND_DRACULA2,
-                            );
+                            ) else {
+                                BOSS_ID[ENTRY_ID] = 0;
+                                return;
+                            };
 
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
                             WorkModule::set_float(
@@ -1379,7 +1389,6 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             );
 
                             ModelModule::set_scale(module_accessor, 0.0001);
-                            TRANSFORMED_MODE[ENTRY_ID] = true;
                         }
                     }
 

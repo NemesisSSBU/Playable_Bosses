@@ -346,6 +346,87 @@ pub unsafe fn trace_boss_status(
     );
 }
 
+fn record_acquired_boss(
+    tracked_id: &mut u32,
+    held: Option<(i32, u32, *mut BattleObjectModuleAccessor)>,
+    excluded_id: u32,
+) -> Option<*mut BattleObjectModuleAccessor> {
+    let acquired = held.filter(|&(_, id, boma)| id != 0 && id != excluded_id && !boma.is_null());
+    *tracked_id = acquired.map_or(0, |(_, id, _)| id);
+    acquired.map(|(_, _, boma)| boma)
+}
+
+fn claim_light_dark_decoy<T>(
+    held_decoy: impl Fn() -> Option<(i32, T)>,
+    occupied: impl Fn(i32) -> bool,
+    spawn: impl FnOnce(i32),
+) -> Option<(i32, T)> {
+    if let Some(held) = held_decoy() {
+        return Some(held);
+    }
+    let slot = [*FIGHTER_HAVE_ITEM_WORK_MAIN, *FIGHTER_HAVE_ITEM_WORK_TEMPORARY]
+        .into_iter()
+        .find(|&slot| !occupied(slot))?;
+    spawn(slot);
+    held_decoy().filter(|(found_slot, _)| *found_slot == slot)
+}
+
+/// Repair the target without releasing the host's live boss or blocking its frame on failure.
+pub unsafe fn repair_missing_light_dark_decoy(
+    host: *mut BattleObjectModuleAccessor,
+    ids: *mut [u32; 8],
+    entry: usize,
+) {
+    let kind = *ITEM_KIND_DRACULA2;
+    if tracked_item_by_kind(ids, entry, kind).is_some() {
+        return;
+    }
+    (*ids)[entry] = 0;
+    if crate::should_quarantine_boss_frame(host) {
+        return;
+    }
+    let Some((slot, (id, boma))) = claim_light_dark_decoy(
+        || held_item_by_kind(host, &[kind]).map(|(slot, id, boma)| (slot, (id, boma))),
+        |slot| ItemModule::is_have_item(host, slot),
+        |slot| {
+            ItemModule::have_item(host, ItemKind(kind), 0, slot, false, false);
+            SoundModule::stop_se(host, Hash40::new("se_item_item_get"), 0);
+        },
+    ) else {
+        return;
+    };
+    (*ids)[entry] = id;
+    ModelModule::set_scale(boma, HIDDEN_HOST_SCALE);
+    ItemModule::throw_item(host, 0.0, 0.0, 0.0, slot, true, 0.0);
+    // The normal ready-go update parks this helper at the live boss on this same frame.
+    crate::boss_log!("[PB][Recover] helper_only entry={} hidden_cpu=0x{:x} slot={}", entry, id, slot);
+}
+
+/// Keep the thrown helper when only the visible boss spawn needs retrying.
+pub unsafe fn recover_light_dark_decoy(
+    host: *mut BattleObjectModuleAccessor,
+    ids: *mut [u32; 8],
+    entry: usize,
+) -> Option<(u32, *mut BattleObjectModuleAccessor)> {
+    let kind = *ITEM_KIND_DRACULA2;
+    let (id, boma) = match tracked_item_by_kind(ids, entry, kind) {
+        Some(decoy) => decoy,
+        None => {
+            if crate::should_quarantine_boss_frame(host) {
+                return None;
+            }
+            ItemModule::remove_all(host);
+            let boma = acquire_boss_item(host, ids, kind)?;
+            ((*ids)[entry], boma)
+        }
+    };
+    ModelModule::set_scale(boma, HIDDEN_HOST_SCALE);
+    if ItemModule::is_have_item(host, 0) && ItemModule::get_have_item_id(host, 0) as u32 == id {
+        ItemModule::throw_item(host, 0.0, 0.0, 0.0, 0, true, 0.0);
+    }
+    Some((id, boma))
+}
+
 /// Same as [`acquire_boss_item`], but skips an item the host is already
 /// holding. Galeem and Dharkon park a hidden decoy in slot 0, so the freshly
 /// created boss has to be located by scanning past it rather than assuming
@@ -356,11 +437,14 @@ pub unsafe fn acquire_boss_item_excluding(
     slot_ids: *mut [u32; 8],
     item_kind: i32,
     excluded_item_id: u32,
-) -> *mut BattleObjectModuleAccessor {
+) -> Option<*mut BattleObjectModuleAccessor> {
     if module_accessor.is_null() || slot_ids.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
     let entry = entry_id(module_accessor);
+    if entry >= 8 {
+        return None;
+    }
     if crate::should_quarantine_boss_frame(module_accessor) {
         if crate::debug::enabled()
             && transition_block_log_once(2, entry, item_kind as u32, excluded_item_id)
@@ -373,50 +457,30 @@ pub unsafe fn acquire_boss_item_excluding(
                 smash::app::stage::get_stage_id()
             );
         }
-        return std::ptr::null_mut();
+        return None;
     }
     if crate::debug::enabled() {
         reset_transition_block_log(entry);
     }
     ItemModule::have_item(module_accessor, ItemKind(item_kind), 0, 0, false, false);
     SoundModule::stop_se(module_accessor, Hash40::new("se_item_item_get"), 0);
-    let mut boss_id = 0u32;
-    for slot in 0..4 {
-        if ItemModule::is_have_item(module_accessor, slot) {
-            let candidate = ItemModule::get_have_item_id(module_accessor, slot) as u32;
-            if candidate != 0 && candidate != excluded_item_id {
-                boss_id = candidate;
-                break;
-            }
-        }
+    let held = held_item_by_kind(module_accessor, &[item_kind]);
+    let acquired = record_acquired_boss(&mut (*slot_ids)[entry], held, excluded_item_id);
+    if let Some(boss_boma) = acquired {
+        ensure_boss_item_visible(boss_boma);
     }
-    if boss_id == 0 {
-        boss_id = ItemModule::get_have_item_id(module_accessor, 0) as u32;
-    }
-    let boss_boma = if boss_id != 0 && sv_battle_object::is_active(boss_id) {
-        sv_battle_object::module_accessor(boss_id)
-    } else {
-        std::ptr::null_mut()
-    };
-    (*slot_ids)[entry] = if boss_boma.is_null() { 0 } else { boss_id };
-    ensure_boss_item_visible(boss_boma);
     if crate::debug::enabled() {
-        let boss_kind = if boss_boma.is_null() {
-            -1
-        } else {
-            smash::app::utility::get_kind(&mut *boss_boma)
-        };
         crate::boss_log!(
             "[PB][BossItem] acquire_excluding entry={} requested_kind={} excluded=0x{:x} acquired_id=0x{:x} acquired_kind={} stage=0x{:x}",
             entry,
             item_kind,
             excluded_item_id,
-            boss_id,
-            boss_kind,
+            (*slot_ids)[entry],
+            acquired.map_or(-1, |_| item_kind),
             smash::app::stage::get_stage_id()
         );
     }
-    boss_boma
+    acquired
 }
 
 #[inline(always)]
@@ -424,11 +488,14 @@ pub unsafe fn acquire_boss_item(
     module_accessor: *mut BattleObjectModuleAccessor,
     slot_ids: *mut [u32; 8],
     item_kind: i32,
-) -> *mut BattleObjectModuleAccessor {
+) -> Option<*mut BattleObjectModuleAccessor> {
     if module_accessor.is_null() || slot_ids.is_null() {
-        return std::ptr::null_mut();
+        return None;
     }
     let entry = entry_id(module_accessor);
+    if entry >= 8 {
+        return None;
+    }
     if crate::should_quarantine_boss_frame(module_accessor) {
         if crate::debug::enabled() && transition_block_log_once(1, entry, item_kind as u32, 0) {
             crate::boss_log!(
@@ -438,7 +505,7 @@ pub unsafe fn acquire_boss_item(
                 smash::app::stage::get_stage_id()
             );
         }
-        return std::ptr::null_mut();
+        return None;
     }
     // Entry resets can clear tracking before the host releases its existing boss.
     if let Some((_, boss_id, boss_boma)) = held_item_by_kind(module_accessor, &[item_kind]) {
@@ -450,7 +517,7 @@ pub unsafe fn acquire_boss_item(
             item_kind,
             boss_id
         );
-        return boss_boma;
+        return Some(boss_boma);
     }
     if crate::debug::enabled() {
         reset_transition_block_log(entry);
@@ -463,21 +530,13 @@ pub unsafe fn acquire_boss_item(
     }
     ItemModule::have_item(module_accessor, ItemKind(item_kind), 0, 0, false, false);
     SoundModule::stop_se(module_accessor, Hash40::new("se_item_item_get"), 0);
-    let boss_id = ItemModule::get_have_item_id(module_accessor, 0) as u32;
-    let boss_boma = if boss_id != 0 && sv_battle_object::is_active(boss_id) {
-        sv_battle_object::module_accessor(boss_id)
-    } else {
-        std::ptr::null_mut()
-    };
-    (*slot_ids)[entry] = if boss_boma.is_null() { 0 } else { boss_id };
-    ensure_boss_item_visible(boss_boma);
+    let held = held_item_by_kind(module_accessor, &[item_kind]);
+    let acquired = record_acquired_boss(&mut (*slot_ids)[entry], held, 0);
+    if let Some(boss_boma) = acquired {
+        ensure_boss_item_visible(boss_boma);
+    }
     if crate::debug::enabled() {
         let fighter_status = StatusModule::status_kind(module_accessor);
-        let boss_kind = if boss_boma.is_null() {
-            -1
-        } else {
-            smash::app::utility::get_kind(&mut *boss_boma)
-        };
         let mut slot_ids_debug = [0u32; 4];
         let mut slot_kinds_debug = [-1i32; 4];
         for slot in 0..4 {
@@ -497,8 +556,8 @@ pub unsafe fn acquire_boss_item(
             "[PB][BossItem] acquire entry={} requested_kind={} acquired_id=0x{:x} acquired_kind={} stage=0x{:x} fighter_status={} scale={:.4} slots={:?} slot_kinds={:?}",
             entry,
             item_kind,
-            boss_id,
-            boss_kind,
+            (*slot_ids)[entry],
+            acquired.map_or(-1, |_| item_kind),
             smash::app::stage::get_stage_id(),
             fighter_status,
             ModelModule::scale(module_accessor),
@@ -506,7 +565,7 @@ pub unsafe fn acquire_boss_item(
             slot_kinds_debug
         );
     }
-    boss_boma
+    acquired
 }
 
 #[inline(always)]
@@ -526,7 +585,9 @@ pub unsafe fn held_item_by_kind(
             continue;
         }
         let item_boma = sv_battle_object::module_accessor(item_id);
-        if item_boma.is_null() {
+        if item_boma.is_null()
+            || smash::app::utility::get_category(&mut *item_boma) != *BATTLE_OBJECT_CATEGORY_ITEM
+        {
             continue;
         }
         let item_kind = smash::app::utility::get_kind(&mut *item_boma);
@@ -553,7 +614,10 @@ pub unsafe fn tracked_item_by_kind(
     }
 
     let item_boma = sv_battle_object::module_accessor(item_id);
-    if item_boma.is_null() || smash::app::utility::get_kind(&mut *item_boma) != expected_kind {
+    if item_boma.is_null()
+        || smash::app::utility::get_category(&mut *item_boma) != *BATTLE_OBJECT_CATEGORY_ITEM
+        || smash::app::utility::get_kind(&mut *item_boma) != expected_kind
+    {
         return None;
     }
 
@@ -1946,6 +2010,132 @@ mod tests {
     }
 
     #[test]
+    fn missing_decoy_uses_a_free_slot_and_retries_without_displacing_the_boss() {
+        use std::cell::Cell;
+
+        let main = *FIGHTER_HAVE_ITEM_WORK_MAIN;
+        let temp = *FIGHTER_HAVE_ITEM_WORK_TEMPORARY;
+        for boss in [*ITEM_KIND_KIILA, *ITEM_KIND_DARZ] {
+            let decoy = *ITEM_KIND_DRACULA2;
+            let slots = Cell::new([Some(boss), Some(*ITEM_KIND_BEAMSWORD)]);
+            let spawn_attempts = Cell::new(0);
+            let repair = |allow_spawn| {
+                super::claim_light_dark_decoy(
+                    || [main, temp].into_iter().zip(slots.get())
+                        .find_map(|(slot, kind)| (kind == Some(decoy)).then_some((slot, decoy))),
+                    |slot| slots.get()[usize::from(slot == temp)].is_some(),
+                    |slot| {
+                        assert_eq!(slot, temp, "the main slot contains the live boss");
+                        spawn_attempts.set(spawn_attempts.get() + 1);
+                        if allow_spawn {
+                            slots.set([slots.get()[0], Some(decoy)]);
+                        }
+                    },
+                )
+            };
+
+            assert_eq!(repair(true), None);
+            assert_eq!(spawn_attempts.get(), 0);
+            assert_eq!(slots.get(), [Some(boss), Some(*ITEM_KIND_BEAMSWORD)]);
+            slots.set([Some(boss), None]);
+            assert_eq!(repair(false), None); // Native creation can fail for a frame.
+            assert_eq!(repair(true), Some((temp, decoy)));
+            assert_eq!(repair(true), Some((temp, decoy))); // Reuse, don't duplicate.
+            assert_eq!(spawn_attempts.get(), 2);
+            assert_eq!(slots.get()[0], Some(boss));
+        }
+    }
+
+    #[test]
+    fn decoy_spawn_checks_the_returned_slot_before_throwing() {
+        use std::cell::Cell;
+
+        let main = *FIGHTER_HAVE_ITEM_WORK_MAIN;
+        let temp = *FIGHTER_HAVE_ITEM_WORK_TEMPORARY;
+        let held = Cell::new(None);
+        assert_eq!(
+            super::claim_light_dark_decoy(|| held.get(), |_| false, |slot| {
+                assert_eq!(slot, main);
+                held.set(Some((temp, 123)));
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn either_live_light_dark_boss_keeps_running_when_only_the_decoy_is_missing() {
+        for (source, kind) in [
+            (include_str!("galeem/mod.rs"), "ITEM_KIND_KIILA"),
+            (include_str!("dharkon/mod.rs"), "ITEM_KIND_DARZ"),
+        ] {
+            let recovery = source.split_once("_after_item_wipe(").unwrap().1;
+            let before_rebuild = recovery.split_once("boss_helpers::recover_light_dark_decoy(").unwrap().0;
+            let live = before_rebuild.split_once("if boss_helpers::tracked_item_by_kind(").unwrap().1;
+            assert!(live.contains(&format!("&raw const BOSS_ID, entry, *{kind}")));
+            assert!(live.contains("repair_missing_light_dark_decoy("));
+            assert!(live.contains("return Some(());"));
+            assert!(!live.contains('?'), "a helper failure must not skip the gameplay update");
+        }
+    }
+
+    #[test]
+    fn light_dark_recovery_reuses_the_tracked_decoy_before_spawning() {
+        // Native handles cannot be constructed in a host test. Check the actual recovery branches.
+        let recovery = include_str!("boss_helpers.rs")
+            .split_once("pub unsafe fn recover_light_dark_decoy(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        let (reuse, missing) = recovery.split_once("None => {").unwrap();
+        assert!(reuse.contains("tracked_item_by_kind(ids, entry, kind)"));
+        assert!(reuse.contains("Some(decoy) => decoy"));
+        assert!(!reuse.contains("acquire_boss_item("));
+        assert!(missing
+            .split_once("\n        }")
+            .unwrap()
+            .0
+            .contains("acquire_boss_item(host, ids, kind)?"));
+        for caller in [
+            include_str!("galeem/mod.rs"),
+            include_str!("dharkon/mod.rs"),
+        ] {
+            let recovery = caller
+                .split_once("_after_item_wipe(")
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            assert!(recovery.contains(
+                "recover_light_dark_decoy(module_accessor, &raw mut HIDDEN_CPU, entry)?"
+            ));
+            assert!(!recovery.contains("ItemModule::have_item("));
+        }
+    }
+
+    #[test]
+    fn failed_acquisition_clears_stale_tracking_and_a_later_retry_can_succeed() {
+        let handle = std::ptr::NonNull::dangling().as_ptr();
+        for candidate in [
+            None,
+            Some((0, 0, handle)),
+            Some((0, 23, std::ptr::null_mut())),
+            Some((0, 7, handle)), // only the excluded decoy was found
+        ] {
+            let mut id = 99;
+            assert!(super::record_acquired_boss(&mut id, candidate, 7).is_none());
+            assert_eq!(id, 0);
+            assert_eq!(
+                super::record_acquired_boss(&mut id, Some((1, 23, handle)), 7),
+                Some(handle)
+            );
+            assert_eq!(id, 23);
+        }
+    }
+
+    #[test]
     fn acquisition_reuses_the_hosts_held_boss_before_creating_another() {
         // Structural check: the native ItemModule API is unavailable in host tests.
         let source = include_str!("boss_helpers.rs");
@@ -1959,7 +2149,7 @@ mod tests {
             .nth(1)
             .expect("must check the owner's held slots before creating a boss");
         assert!(reuse.contains("(*slot_ids)[entry] = boss_id;"));
-        assert!(reuse.contains("return boss_boma;"));
+        assert!(reuse.contains("return Some(boss_boma);"));
         assert!(
             before_create.find("should_quarantine_boss_frame").unwrap()
                 < before_create.find("held_item_by_kind").unwrap()
