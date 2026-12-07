@@ -18,6 +18,7 @@ use crate::galeem;
 use crate::selection;
 
 static mut CONTROLLABLE: bool = true;
+static mut RAGE_RETURN: [crate::rage_return::RageReturn; 8] = [crate::rage_return::RageReturn::NEW; 8];
 static mut IS_ANGRY: [bool; 8] = [false; 8];
 static mut ENTRY_ID: usize = 0;
 static mut RANDOM_ATTACK: [i32; 8] = [0; 8];
@@ -122,6 +123,7 @@ pub unsafe fn reset_match_state(entry_id: usize) {
     }
     CONTROLLABLE = true;
     IS_ANGRY[entry] = false;
+    RAGE_RETURN[entry] = crate::rage_return::RageReturn::NEW;
     ENTRY_ID = entry;
     RANDOM_ATTACK[entry] = 0;
     BOSS_ID[entry] = 0;
@@ -434,6 +436,7 @@ unsafe fn cleanup_dharkon_result_state(module_accessor: *mut BattleObjectModuleA
     DEAD = false;
     STOP = false;
     IS_ANGRY[ENTRY_ID] = false;
+    RAGE_RETURN[ENTRY_ID] = crate::rage_return::RageReturn::NEW;
     CONTROLLABLE = true;
     JUMP_START = false;
     CONTROLLER_X = 0.0;
@@ -612,6 +615,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             CONTROLLABLE = true;
                             JUMP_START = false;
                             IS_ANGRY[ENTRY_ID] = false;
+                            RAGE_RETURN[ENTRY_ID] = crate::rage_return::RageReturn::NEW;
                             STOP = false;
                             CONTROLLER_X = 0.0;
                             CONTROLLER_Y = 0.0;
@@ -858,6 +862,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             CONTROLLABLE = true;
                             JUMP_START = false;
                             IS_ANGRY[ENTRY_ID] = false;
+                            RAGE_RETURN[ENTRY_ID] = crate::rage_return::RageReturn::NEW;
                             STOP = false;
                             CONTROLLER_X = 0.0;
                             CONTROLLER_Y = 0.0;
@@ -1131,6 +1136,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             CONTROLLABLE = true;
                             JUMP_START = false;
                             IS_ANGRY[ENTRY_ID] = false;
+                            RAGE_RETURN[ENTRY_ID] = crate::rage_return::RageReturn::NEW;
                             STOP = false;
                             let lua_state = fighter.lua_state_agent;
                             let module_accessor =
@@ -1976,6 +1982,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 if STOP == false
                                     && smash::app::smashball::is_training_mode() == false
                                 {
+                                    boss_helpers::spend_hidden_host_spare_stocks(
+                                        fighter_manager,
+                                        ENTRY_ID,
+                                    );
                                     boss_helpers::request_hidden_host_stock_drain(
                                         module_accessor,
                                         fighter_manager,
@@ -2020,6 +2030,22 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     }
                                 }
                             }
+                        }
+
+                        crate::centipede::tick(
+                            ENTRY_ID,
+                            boss_boma,
+                            !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID),
+                            ControlModule::get_stick_x(module_accessor),
+                            ControlModule::get_stick_y(module_accessor),
+                        );
+                        crate::aim::tick(ENTRY_ID, fighter.lua_state_agent, module_accessor, boss_boma, !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID));
+                        if RAGE_RETURN[ENTRY_ID].update(boss_boma, !DEAD && IS_ANGRY[ENTRY_ID], false) {
+                            CONTROLLABLE = false;
+                            return;
+                        }
+                        if crate::roster_summon::tick(module_accessor, boss_boma, DEAD) {
+                            return;
                         }
 
                         // FIXES SPAWN
@@ -2079,8 +2105,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             >= smash::app::sv_math::rand(hash40("fighter"), 59)
                                                 as f32
                                         {
+                                            // rand excludes its upper bound. Move 12 summons a fighter in regular Smash.
+                                            let attacks = if crate::roster_summon::regular() { 13 } else { 12 };
                                             RANDOM_ATTACK[ENTRY_ID] =
-                                                smash::app::sv_math::rand(hash40("fighter"), 12);
+                                                smash::app::sv_math::rand(hash40("fighter"), attacks);
                                             if RANDOM_ATTACK[ENTRY_ID] == 0 {
                                                 CONTROLLABLE = false;
                                                 StatusModule::change_status_request_from_script(
@@ -2178,12 +2206,16 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                                 );
                                             }
                                             if RANDOM_ATTACK[ENTRY_ID] == 12 && !crate::mob_smash::is_mob_smash() {
-                                                CONTROLLABLE = false;
-                                                StatusModule::change_status_request_from_script(
-                                                    boss_boma,
-                                                    *ITEM_DARZ_STATUS_KIND_SUMMON_FIGHTER,
-                                                    true,
-                                                );
+                                                if crate::roster_summon::regular() {
+                                                    crate::roster_summon::start(module_accessor, boss_boma, false);
+                                                } else {
+                                                    CONTROLLABLE = false;
+                                                    StatusModule::change_status_request_from_script(
+                                                        boss_boma,
+                                                        *ITEM_DARZ_STATUS_KIND_SUMMON_FIGHTER,
+                                                        true,
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -3320,14 +3352,20 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     module_accessor,
                                     *CONTROL_PAD_BUTTON_APPEAL_LW,
                                 ) && !crate::mob_smash::is_mob_smash() {
-                                    CONTROLLABLE = false;
                                     CONTROLLER_X = 0.0;
                                     CONTROLLER_Y = 0.0;
-                                    StatusModule::change_status_request_from_script(
-                                        boss_boma,
-                                        *ITEM_DARZ_STATUS_KIND_SUMMON_FIGHTER,
-                                        true,
-                                    );
+                                    if crate::roster_summon::regular() {
+                                        if ControlModule::check_button_trigger(module_accessor, *CONTROL_PAD_BUTTON_APPEAL_LW) {
+                                            crate::roster_summon::start(module_accessor, boss_boma, false);
+                                        }
+                                    } else {
+                                        CONTROLLABLE = false;
+                                        StatusModule::change_status_request_from_script(
+                                            boss_boma,
+                                            *ITEM_DARZ_STATUS_KIND_SUMMON_FIGHTER,
+                                            true,
+                                        );
+                                    }
                                 }
                                 if ControlModule::check_button_on(
                                     module_accessor,

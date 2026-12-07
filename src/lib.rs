@@ -15,6 +15,8 @@ mod boss_helpers;
 mod boss_hud;
 mod boss_runtime;
 mod boss_summon;
+mod centipede;
+mod aim;
 mod config;
 mod debug;
 mod dharkon;
@@ -26,6 +28,9 @@ mod gigabowser;
 mod marx;
 mod mastercrazy;
 mod mob_smash;
+mod roster_summon;
+mod rage_return;
+mod training_menu;
 mod playable_masterhand;
 mod rathalos;
 mod result_camera;
@@ -527,6 +532,7 @@ unsafe fn reset_stale_match_generation_if_new_round(
 
 #[inline(always)]
 unsafe fn reset_boss_runtime_bookkeeping(entry_id: usize) {
+    roster_summon::reset(entry_id);
     boss_hud::clear_entry(entry_id);
     boss_runtime::reset_all_for_entry(entry_id);
     boss_helpers::clear_boss_mario_host_latch(entry_id);
@@ -573,6 +579,7 @@ unsafe fn invalidate_boss_tracking_during_native_teardown(
     entry_id: usize,
 ) {
     let entry = boss_runtime::sanitize_entry_id(entry_id);
+    roster_summon::reset(entry);
     boss_runtime::reset_all_for_entry(entry);
 
     if !module_accessor.is_null()
@@ -4064,6 +4071,8 @@ pub fn main() {
     selection::install();
     boss_hud::install();
     mob_smash::install();
+    unsafe { roster_summon::install() };
+    unsafe { training_menu::install() };
     amiibo::install_fought_record_fix();
 
     mastercrazy::install();

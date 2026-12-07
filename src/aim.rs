@@ -1,0 +1,391 @@
+//! Stick control for the boss moves the game aims on its own. A human boss's
+//! move plays natively until the stick is first pushed; from then on the stick
+//! decides: projectiles fly where it points, jumps land where it slides them,
+//! charges run the way it faces, floating attacks go where it carries the boss,
+//! and Dharkon's tentacles strike where it aims. Writing the game's target
+//! position does not work: the game rewrites it every frame from the target.
+use crate::centipede::turn_toward;
+use smash::{
+    app::{lua_bind::*, sv_battle_object as bo, BattleObjectModuleAccessor as Boma},
+    lib::lua_const::*,
+    phx::{Vector2f, Vector3f, Vector4f},
+};
+use std::sync::Mutex;
+
+extern "C" {
+    #[link_name = "\u{1}_ZN3app17sv_camera_manager10dead_rangeEP9lua_State"]
+    fn dead_range(lua_state: u64) -> Vector4f;
+}
+
+const HELD: f32 = 0.25; // squared stick length, as for the centipede
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ctl {
+    Slide, // the stick moves the boss sideways, only over ground
+    Fly,   // the stick moves the boss anywhere in the box
+    Face,  // the stick turns the boss before a charge
+    Mirror, // a homing charge runs to the side Face picked
+    Aim,   // the stick moves the point Dharkon's tentacles strike
+}
+
+#[derive(Clone, Copy)]
+struct Own {
+    on: bool,
+    started: bool, // the move's first frame has been seen
+    base_y: f32,   // height the move started at
+    lo: f32,       // floor under the boss at the start, left and right edge
+    hi: f32,
+    x: f32,
+    y: f32,
+    aim: Option<(f32, f32)>,
+    face: f32, // side the stick picked during Face, 0 if none
+}
+
+#[derive(Clone, Copy)]
+struct Shot {
+    entry: usize,
+    id: u32,
+    st: i32,
+    x: f32,
+    y: f32,
+    ang: f32,
+    speed: f32,
+    spin: Option<f32>, // sprite angle minus heading, for shots drawn along their path
+}
+
+struct State {
+    boss: [Own; 8],
+    shots: Vec<Shot>,
+}
+
+const IDLE: Own = Own { on: false, started: false, base_y: 0., lo: 0., hi: 0., x: 0., y: 0., aim: None, face: 0. };
+static STATE: Mutex<State> = Mutex::new(State { boss: [IDLE; 8], shots: Vec::new() });
+
+/// (control, units per frame, only while airborne)
+unsafe fn boss_rule(kind: i32, st: i32) -> Option<(Ctl, f32, bool)> {
+    let t = [
+        (*ITEM_KIND_GANONBOSS, *ITEM_GANONBOSS_STATUS_KIND_ATTACK_BIG_JUMP, Ctl::Slide, 3.0, true),
+        (*ITEM_KIND_GANONBOSS, *ITEM_GANONBOSS_STATUS_KIND_ATTACK_BIG_JUMP_END, Ctl::Slide, 3.0, true),
+        (*ITEM_KIND_GANONBOSS, *ITEM_GANONBOSS_STATUS_KIND_ATTACK_JUMP_SLASH_EXEC, Ctl::Slide, 3.0, true),
+        (*ITEM_KIND_GANONBOSS, *ITEM_GANONBOSS_STATUS_KIND_ATTACK_LASER_BEAM_HOLD, Ctl::Face, 0.0, false),
+        (*ITEM_KIND_GANONBOSS, *ITEM_GANONBOSS_STATUS_KIND_ATTACK_LASER_BEAM_LOOP, Ctl::Slide, 1.5, false),
+        (*ITEM_KIND_GALLEOM, *ITEM_GALLEOM_STATUS_KIND_LARGE_JUMP_MAIN, Ctl::Slide, 3.0, true),
+        (*ITEM_KIND_GALLEOM, *ITEM_GALLEOM_STATUS_KIND_RUSH_TRANSFORM, Ctl::Face, 0.0, false),
+        (*ITEM_KIND_GALLEOM, *ITEM_GALLEOM_STATUS_KIND_RUSH_CHARGE, Ctl::Face, 0.0, false),
+        (*ITEM_KIND_DRACULA, *ITEM_DRACULA_STATUS_KIND_ATTACK_RUSH_START, Ctl::Face, 0.0, false),
+        (*ITEM_KIND_DRACULA, *ITEM_DRACULA_STATUS_KIND_ATTACK_RUSH_MAIN, Ctl::Mirror, 0.0, false),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, false),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, false),
+        (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, false),
+        (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, false),
+        (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_CRUSH_DOWN_LOOP, Ctl::Fly, 2.5, false),
+        (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_STATIC_MISSILE_START, Ctl::Fly, 2.0, false),
+        (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_STATIC_MISSILE_LOOP, Ctl::Fly, 2.0, false),
+        (*ITEM_KIND_MARX, *ITEM_MARX_STATUS_KIND_ATTACK_FACET_EYE_LASER_START, Ctl::Fly, 1.5, false),
+        (*ITEM_KIND_MARX, *ITEM_MARX_STATUS_KIND_ATTACK_FACET_EYE_LASER, Ctl::Fly, 1.5, false),
+        (*ITEM_KIND_DARZ, *ITEM_DARZ_STATUS_KIND_PIERCE_START, Ctl::Aim, 3.0, false),
+        (*ITEM_KIND_DARZ, *ITEM_DARZ_STATUS_KIND_PIERCE_LOOP, Ctl::Aim, 3.0, false),
+    ];
+    t.iter().find(|r| r.0 == kind && r.1 == st).map(|r| (r.2, r.3, r.4))
+}
+
+/// Projectiles the stick steers: (lowest cruise speed, turn degrees/frame, sprite follows heading)
+unsafe fn shot_rule(kind: i32) -> Option<(f32, f32, bool)> {
+    if kind == *ITEM_KIND_GANONBOSSSHOT2 {
+        Some((1.6, 5.0, false))
+    } else if kind == *ITEM_KIND_GALLEOMMISSILE {
+        Some((2.5, 6.0, false))
+    } else if kind == *ITEM_KIND_LIOLEUSBOSSSHOT {
+        Some((4.0, 5.0, true))
+    } else if kind == *ITEM_KIND_MARXCHASEEYE {
+        Some((2.0, 6.0, false))
+    } else {
+        None
+    }
+}
+
+/// Still flying the way it was when the player took it over; a hit or an
+/// explosion changes the status and hands the shot back to the game.
+unsafe fn in_flight(kind: i32, st: i32, taken: i32) -> bool {
+    if kind == *ITEM_KIND_GANONBOSSSHOT2 {
+        st == *ITEM_GANONBOSSSHOT2_STATUS_KIND_STRAIGHT_MOVE
+            || st == *ITEM_GANONBOSSSHOT2_STATUS_KIND_TARGET_HOMING_MOVE
+    } else if kind == *ITEM_KIND_GALLEOMMISSILE {
+        st == taken && st != *ITEM_GALLEOMMISSILE_STATUS_KIND_TAKE_FROM_POCKET
+    } else {
+        st == taken
+    }
+}
+
+/// Height of the ground or platform under x, so a steered jump never lands off stage.
+unsafe fn floor_below(host: *mut Boma, x: f32, y: f32) -> Option<f32> {
+    let mut hit = Vector2f { x: 0., y: 0. };
+    let from = Vector2f { x, y: y.max(0.) + 60. };
+    GroundModule::ray_check_hit_pos(host, &from, &Vector2f { x: 0., y: -400. }, &mut hit, true).then_some(hit.y)
+}
+
+/// Left and right edge of the floor reachable sideways from x (within 300).
+unsafe fn floor_span(host: *mut Boma, x: f32, y: f32) -> (f32, f32) {
+    span(x, |x| floor_below(host, x, y).is_some())
+}
+
+/// Sideways range a sliding boss may use: the floor nearest `x` within 300,
+/// widened to include `x` itself, since a big boss can start past a ledge.
+fn span(x: f32, has: impl Fn(f32) -> bool) -> (f32, f32) {
+    let Some(near) = (0..=60).flat_map(|i| [x - 5.0 * i as f32, x + 5.0 * i as f32]).find(|&p| has(p)) else {
+        return (x, x);
+    };
+    let (mut lo, mut hi) = (near, near);
+    while lo > x - 300.0 && has(lo - 5.0) {
+        lo -= 5.0;
+    }
+    while hi < x + 300.0 && has(hi + 5.0) {
+        hi += 5.0;
+    }
+    (lo.min(x), hi.max(x))
+}
+
+/// Left, right, bottom, top a flying boss may use: the clamp Galeem, Dharkon
+/// and Marx already fly in, so a steered move goes no further than flight.
+fn stage_box(dr: Vector4f) -> (f32, f32, f32, f32) {
+    let (x, y) = ((dr.x.abs() - 100.0).max(0.0), dr.y.abs());
+    (-x, x, 160.0 - y, (y - 100.0).max(160.0 - y))
+}
+
+/// `v` limited to the box, or to `cur` where that is already outside it, so a
+/// boss a move carried off the box is never snapped back in. Never panics.
+fn keep_in(v: f32, cur: f32, lo: f32, hi: f32) -> f32 {
+    v.max(lo.min(cur)).min(hi.max(cur))
+}
+
+fn in_box(b: (f32, f32, f32, f32), x: f32, y: f32, cur: (f32, f32)) -> (f32, f32) {
+    (keep_in(x, cur.0, b.0, b.1), keep_in(y, cur.1, b.2, b.3))
+}
+
+pub unsafe fn tick(entry: usize, lua: u64, host: *mut Boma, boss: *mut Boma, human: bool) {
+    let n = entry & 7;
+    if host.is_null() {
+        return;
+    }
+    let mut s = STATE.lock().unwrap();
+    if !human || boss.is_null() {
+        s.boss[n] = IDLE;
+        s.shots.retain(|t| t.entry != n);
+        return;
+    }
+    let sx = ControlModule::get_stick_x(host);
+    let sy = ControlModule::get_stick_y(host);
+    let held = sx * sx + sy * sy > HELD;
+    let kind = smash::app::utility::get_kind(&mut *boss);
+    let st = StatusModule::status_kind(boss);
+    let rule = boss_rule(kind, st);
+    let own = &mut s.boss[n];
+    let pos = *PostureModule::pos(boss);
+    match rule {
+        Some((Ctl::Face, _, _)) => {
+            if sx.abs() > 0.5 {
+                own.face = sx.signum();
+            }
+            if sx.abs() > 0.5 && sx.signum() != PostureModule::lr(boss) {
+                PostureModule::set_lr(boss, sx.signum());
+                PostureModule::update_rot_y_lr(boss);
+                crate::boss_log!("[PB][Aim] entry={n} kind={kind} st={st} faces {}", sx.signum());
+            }
+        }
+        Some((ctl @ (Ctl::Slide | Ctl::Fly), speed, air)) => {
+            // Measure the floor once, on the move's first frame: a ground ray
+            // during Galleom's take-off crashes the game.
+            if !own.started {
+                let (lo, hi) = if ctl == Ctl::Slide { floor_span(host, pos.x, pos.y) } else { (pos.x, pos.x) };
+                *own = Own { started: true, base_y: pos.y, lo, hi, ..IDLE };
+            }
+            // Slide waits for a sideways push so holding up does not freeze the
+            // jump, and a jump is left alone until it has left the ground.
+            let push = if ctl == Ctl::Slide { sx.abs() > 0.5 } else { held };
+            let free = !air || pos.y > own.base_y + 4.0;
+            if !own.on && push && free {
+                (own.on, own.x, own.y) = (true, pos.x, pos.y);
+                crate::boss_log!("[PB][Aim] entry={n} kind={kind} st={st} player steers from ({:.1},{:.1})", pos.x, pos.y);
+            }
+            if own.on {
+                if ctl == Ctl::Slide {
+                    if free {
+                        own.x = (own.x + sx * speed).max(own.lo).min(own.hi);
+                    }
+                    own.y = pos.y; // the game keeps the jump's height
+                } else if held {
+                    let b = stage_box(dead_range(lua));
+                    (own.x, own.y) = in_box(b, own.x + sx * speed, own.y + sy * speed, (own.x, own.y));
+                }
+                PostureModule::set_pos(boss, &Vector3f { x: own.x, y: own.y, z: pos.z });
+            }
+        }
+        // Dracula's rush re-aims at its target when it starts and homes in on
+        // it. If the player picked the other side, play its movement mirrored.
+        Some((Ctl::Mirror, _, _)) => {
+            if !own.started {
+                let flip = own.face != 0.0 && own.face != PostureModule::lr(boss);
+                let (lo, hi) = if flip { floor_span(host, pos.x, pos.y) } else { (pos.x, pos.x) };
+                *own = Own { started: true, on: flip, lo, hi, x: pos.x, ..IDLE };
+                if flip {
+                    crate::boss_log!("[PB][Aim] entry={n} kind={kind} st={st} charges the other way from {:.1}", pos.x);
+                }
+            } else if own.on {
+                own.x = (2.0 * own.x - pos.x).max(own.lo).min(own.hi);
+                PostureModule::set_pos(boss, &Vector3f { x: own.x, y: pos.y, z: pos.z });
+            }
+        }
+        Some((Ctl::Aim, _, _)) | None => {
+            let aim = own.aim;
+            *own = Own { aim, ..IDLE };
+        }
+    }
+    let aiming = matches!(rule, Some((Ctl::Aim, _, _)));
+    children(&mut s, n, lua, host, boss, sx, sy, held, aiming);
+}
+
+/// Steer the boss's projectiles and point Dharkon's tentacles.
+unsafe fn children(s: &mut State, n: usize, lua: u64, host: *mut Boma, boss: *mut Boma, sx: f32, sy: f32, held: bool, aiming: bool) {
+    let manager = crate::boss_helpers::item_manager();
+    if manager.is_null() {
+        return;
+    }
+    let boss_id = (*boss).battle_object_id;
+    let host_id = (*host).battle_object_id;
+    let stick_ang = sy.atan2(sx).to_degrees();
+    let mut alive: [u32; 32] = [0; 32];
+    let mut alive_n = 0;
+    let mut tentacles: [*mut Boma; 8] = [core::ptr::null_mut(); 8];
+    let mut tentacle_n = 0;
+    for i in 0..ItemManager::get_num_of_active_item_all(manager).min(256) {
+        let item = ItemManager::get_active_item(manager, i) as *mut smash::app::Item;
+        if item.is_null() {
+            continue;
+        }
+        let id = Item::get_battle_object_id(item) as u32;
+        let owner = Item::owner_id(item) as u32;
+        if id == 0 || (owner != boss_id && owner != host_id) || !bo::is_active(id) {
+            continue;
+        }
+        let b = bo::module_accessor(id);
+        if b.is_null() {
+            continue;
+        }
+        let kind = smash::app::utility::get_kind(&mut *b);
+        let st = StatusModule::status_kind(b);
+        if kind == *ITEM_KIND_DARZPIERCE {
+            // Tentacles hunt their target until they lock and thrust.
+            if st != *ITEM_DARZPIERCE_STATUS_KIND_PIERCE
+                && st != *ITEM_DARZPIERCE_STATUS_KIND_PIERCE_END
+                && tentacle_n < tentacles.len()
+            {
+                tentacles[tentacle_n] = b;
+                tentacle_n += 1;
+            }
+            continue;
+        }
+        let Some((cruise, turn, spins)) = shot_rule(kind) else { continue };
+        let slot = s.shots.iter().position(|t| t.id == id);
+        if let Some(k) = slot {
+            if !in_flight(kind, st, s.shots[k].st) {
+                s.shots.swap_remove(k);
+                continue;
+            }
+        }
+        let k = match slot {
+            Some(k) => k,
+            None => {
+                let vx = KineticModule::get_sum_speed_x(b, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
+                let vy = KineticModule::get_sum_speed_y(b, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
+                let v = (vx * vx + vy * vy).sqrt();
+                // Leave it to the game until the stick is pushed while it is
+                // really flying (not still in a hand, and not mid-explosion).
+                let flying = v > 0.5 || kind == *ITEM_KIND_MARXCHASEEYE;
+                if !held || !flying || !in_flight(kind, st, st) || s.shots.len() >= 32 {
+                    continue;
+                }
+                let p = *PostureModule::pos(b);
+                let ang = if v > 0.5 { vy.atan2(vx).to_degrees() } else { stick_ang };
+                let spin = spins.then(|| PostureModule::rot_z(b, 0) - ang);
+                s.shots.push(Shot { entry: n, id, st, x: p.x, y: p.y, ang, speed: v.max(cruise), spin });
+                crate::boss_log!("[PB][Aim] entry={n} steers shot kind={kind} id={id:x} st={st} speed={:.2}", v.max(cruise));
+                s.shots.len() - 1
+            }
+        };
+        if alive_n < alive.len() {
+            alive[alive_n] = id;
+            alive_n += 1;
+        }
+        let t = &mut s.shots[k];
+        if held {
+            t.ang = turn_toward(t.ang, stick_ang, turn);
+        }
+        let (sin, cos) = t.ang.to_radians().sin_cos();
+        t.x += t.speed * cos;
+        t.y += t.speed * sin;
+        let z = PostureModule::pos_z(b);
+        PostureModule::set_pos(b, &Vector3f { x: t.x, y: t.y, z });
+        if let Some(off) = t.spin {
+            let rot = Vector3f { x: PostureModule::rot_x(b, 0), y: PostureModule::rot_y(b, 0), z: t.ang + off };
+            PostureModule::set_rot(b, &rot, 0);
+        }
+    }
+    // Shots that vanished (hit the blast zone, despawned) are forgotten.
+    s.shots.retain(|t| t.entry != n || alive[..alive_n].contains(&t.id));
+
+    let own = &mut s.boss[n];
+    if !aiming && tentacle_n == 0 {
+        own.aim = None;
+        return;
+    }
+    if held {
+        let (ax, ay) = own.aim.unwrap_or_else(|| {
+            // Start from the game's own target, so the first push nudges the strike.
+            (
+                WorkModule::get_float(boss, *ITEM_INSTANCE_WORK_FLOAT_TARGET_POS_X),
+                WorkModule::get_float(boss, *ITEM_INSTANCE_WORK_FLOAT_TARGET_POS_Y),
+            )
+        });
+        own.aim = Some(in_box(stage_box(dead_range(lua)), ax + sx * 3.0, ay + sy * 3.0, (ax, ay)));
+    }
+    let Some((ax, ay)) = own.aim else { return };
+    for &b in &tentacles[..tentacle_n] {
+        let p = *PostureModule::pos(b);
+        let rot = Vector3f {
+            x: PostureModule::rot_x(b, 0),
+            y: PostureModule::rot_y(b, 0),
+            z: (ay - p.y).atan2(ax - p.x).to_degrees(),
+        };
+        PostureModule::set_rot(b, &rot, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{in_box, stage_box};
+    use smash::phx::Vector4f;
+
+    #[test]
+    fn slide_span_reaches_the_floor_from_past_a_ledge() {
+        let floor = |x: f32| (-100.0..=100.0).contains(&x);
+        assert_eq!(super::span(0.0, floor), (-100.0, 100.0));
+        // Past the right ledge: the floor is still reachable, and so is the start.
+        assert_eq!(super::span(112.0, floor), (-98.0, 112.0));
+        assert_eq!(super::span(0.0, |_| false), (0.0, 0.0));
+    }
+
+    #[test]
+    fn keeps_flying_bosses_in_the_stage_box() {
+        let b = stage_box(Vector4f { x: 240.0, y: 240.0, z: 0.0, w: 0.0 });
+        assert_eq!(b, (-140.0, 140.0, -80.0, 140.0));
+        assert_eq!(in_box(b, 500.0, 0.0, (0.0, 0.0)), (140.0, 0.0));
+        assert_eq!(in_box(b, -500.0, -90.0, (0.0, 0.0)), (-140.0, -80.0));
+        // Already past the edge: it may come back in or stay, never go further.
+        assert_eq!(in_box(b, 205.0, 0.0, (200.0, 0.0)), (200.0, 0.0));
+        assert_eq!(in_box(b, 195.0, 0.0, (200.0, 0.0)), (195.0, 0.0));
+        // A tiny or missing range never makes a box that panics or inverts.
+        let tiny = stage_box(Vector4f { x: 0.0, y: 0.0, z: 0.0, w: 0.0 });
+        assert!(tiny.0 <= tiny.1 && tiny.2 <= tiny.3);
+        assert_eq!(in_box(tiny, 50.0, 50.0, (10.0, 10.0)), (10.0, 50.0));
+    }
+}

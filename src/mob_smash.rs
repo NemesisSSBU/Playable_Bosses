@@ -27,21 +27,21 @@ extern "C" {
 // Skipping only the reservation would let the loaders use nonexistent entries.
 #[skyline::hook(replace = reserve)]
 unsafe fn reserve_puppet(slot: i32) {
-    if !is_mob_smash() {
+    if !is_mob_smash() && !crate::roster_summon::regular() {
         original!()(slot)
     }
 }
 
 #[skyline::hook(replace = load_light)]
 unsafe fn load_light_puppet(slot: i32, kind: i32, arg2: i32, arg3: i32) {
-    if !is_mob_smash() {
+    if !is_mob_smash() && !crate::roster_summon::regular() {
         original!()(slot, kind, arg2, arg3)
     }
 }
 
 #[skyline::hook(replace = load_dark)]
 unsafe fn load_dark_puppet(slot: i32, kind: i32, arg2: i32, arg3: i32) {
-    if !is_mob_smash() {
+    if !is_mob_smash() && !crate::roster_summon::regular() {
         original!()(slot, kind, arg2, arg3)
     }
 }
@@ -56,9 +56,20 @@ unsafe fn configure_puppet(
     c: f32,
     param: Hash40,
 ) {
-    if !is_mob_smash() {
+    if PASS.load(std::sync::atomic::Ordering::Acquire)
+        || (!is_mob_smash() && !crate::roster_summon::regular())
+    {
         original!()(item, slot, arg2, a, b, c, param)
     }
+}
+
+static PASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give a roster puppet the native puppet lifetime parameters (13.0.5 Galeem values).
+pub(crate) unsafe fn configure_roster_puppet(boss: *mut BattleObjectModuleAccessor, entry: i32) {
+    PASS.store(true, std::sync::atomic::Ordering::Release);
+    configure(boss, entry, 480, 1.0, 1.5, 1.0, Hash40::new_raw(0x1b9c71ad7e));
+    PASS.store(false, std::sync::atomic::Ordering::Release);
 }
 
 static DARK_RETIRE_OFFSET: OnceLock<usize> = OnceLock::new();
@@ -67,24 +78,34 @@ static DARK_RETIRE_OFFSET: OnceLock<usize> = OnceLock::new();
 // fighter entries 2, 3 and 4 directly, even when none were reserved.
 #[skyline::hook(offset = *DARK_RETIRE_OFFSET.get().unwrap())]
 unsafe fn retire_dark_puppets(this: *mut skyline::libc::c_void) {
-    if !is_mob_smash() {
+    if !is_mob_smash() && !crate::roster_summon::regular() {
         original!()(this)
     }
 }
 
-fn dark_retire_site(words: &[u32]) -> Option<usize> {
+static LIGHT_RETIRE_OFFSET: OnceLock<usize> = OnceLock::new();
+
+#[skyline::hook(offset = *LIGHT_RETIRE_OFFSET.get().unwrap())]
+unsafe fn retire_light_puppets(this: *mut skyline::libc::c_void) {
+    if !crate::roster_summon::regular() {
+        original!()(this)
+    }
+}
+
+pub(super) fn retire_guards_ready() -> bool {
+    LIGHT_RETIRE_OFFSET.get().is_some() && DARK_RETIRE_OFFSET.get().is_some()
+}
+
+fn retire_site(words: &[u32], first_slot: usize) -> Option<usize> {
     // Identify the entire three-slot cleanup, not a generic fighter destructor.
     // Each block releases its entry, clears the exact slot and decrements the count.
     let mut matches = words.windows(66).enumerate().filter(|(_, w)| {
         w[..4] == [0xf81d0ff5, 0xa9014ff4, 0xa9027bfd, 0x910083fd]
             && w[62..] == [0xa9427bfd, 0xa9414ff4, 0xf84307f5, 0xd65f03c0]
-            && [
-                (7, 0xf9401a93, 0xf9001a9f),
-                (26, 0xf9401e93, 0xf9001e9f),
-                (45, 0xf9402293, 0xf900229f),
-            ]
-            .iter()
-            .all(|&(s, load, clear)| {
+            && [7, 26, 45].iter().enumerate().all(|(j, &s)| {
+                let disp = ((4 + first_slot + j) << 10) as u32;
+                let load = 0xf9400293 | disp;
+                let clear = 0xf900029f | disp;
                 w[s] == load
                     && w[s + 7] == load
                     && w[s + 8] == clear
@@ -107,8 +128,14 @@ unsafe fn install_dark_retire_guard() {
         return;
     }
     // Both routines are in the same native boss-manager implementation.
-    let words = std::slice::from_raw_parts(start as *const u32, (end - start).min(0x4000) / 4);
-    if let Some(i) = dark_retire_site(words) {
+    let start = start.saturating_sub(0x4000).max(text);
+    let words = std::slice::from_raw_parts(start as *const u32, (end - start).min(0x8000) / 4);
+    if let Some(i) = retire_site(words, 5) {
+        if LIGHT_RETIRE_OFFSET.set(start - text + i * 4).is_ok() {
+            skyline::install_hook!(retire_light_puppets);
+        }
+    }
+    if let Some(i) = retire_site(words, 2) {
         if DARK_RETIRE_OFFSET.set(start - text + i * 4).is_ok() {
             skyline::install_hook!(retire_dark_puppets);
         }
@@ -129,7 +156,10 @@ pub(super) fn install() {
 
 #[cfg(test)]
 mod tests {
-    use super::dark_retire_site;
+    use super::retire_site;
+    fn dark_retire_site(words: &[u32]) -> Option<usize> {
+        retire_site(words, 2)
+    }
 
     #[test]
     fn identifies_only_one_complete_dharkon_cleanup() {
@@ -166,6 +196,8 @@ mod tests {
 
         let light = cleanup(5);
         let dark = cleanup(2);
+        assert_eq!(retire_site(&light, 5), Some(0));
+        assert_eq!(retire_site(&dark, 5), None);
         assert_eq!(dark_retire_site(&light), None);
         assert_eq!(
             dark_retire_site(&[&light[..], &dark].concat()),

@@ -1241,6 +1241,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             let boss_boma = sv_battle_object::module_accessor(
                                 BOSS_ID[boss_helpers::entry_id(module_accessor)],
                             );
+                            crate::aim::tick(ENTRY_ID, fighter.lua_state_agent, module_accessor, boss_boma, true);
                             if StatusModule::status_kind(boss_boma)
                                 != *ITEM_GANONBOSS_STATUS_KIND_DOWN_START
                                 && StatusModule::status_kind(boss_boma)
@@ -1773,29 +1774,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             true,
                                         );
                                     }
+                                    // Either tilt gives the laser version; two checks used to
+                                    // send opposite requests on the same frame.
                                     if ControlModule::check_button_on(
                                         module_accessor,
                                         *CONTROL_PAD_BUTTON_GUARD,
                                     ) {
-                                        if ControlModule::get_stick_x(module_accessor) > 0.5 {
-                                            CONTROLLABLE = false;
-                                            MOVING[ENTRY_ID] = false;
-                                            StatusModule::change_status_request_from_script(boss_boma, *ITEM_GANONBOSS_STATUS_KIND_ATTACK_LASER_BEAM_READY_TURN_JUMP, true);
-                                        } else {
-                                            CONTROLLABLE = false;
-                                            MOVING[ENTRY_ID] = false;
-                                            StatusModule::change_status_request_from_script(
-                                                boss_boma,
-                                                *ITEM_GANONBOSS_STATUS_KIND_TURN_JUMP,
-                                                true,
-                                            );
-                                        }
-                                    }
-                                    if ControlModule::check_button_on(
-                                        module_accessor,
-                                        *CONTROL_PAD_BUTTON_GUARD,
-                                    ) {
-                                        if ControlModule::get_stick_x(module_accessor) < -0.5 {
+                                        if ControlModule::get_stick_x(module_accessor).abs() > 0.5 {
                                             CONTROLLABLE = false;
                                             MOVING[ENTRY_ID] = false;
                                             StatusModule::change_status_request_from_script(boss_boma, *ITEM_GANONBOSS_STATUS_KIND_ATTACK_LASER_BEAM_READY_TURN_JUMP, true);

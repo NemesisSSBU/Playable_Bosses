@@ -4403,6 +4403,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         let boss_boma = sv_battle_object::module_accessor(
                             BOSS_ID[boss_helpers::entry_id(module_accessor)],
                         );
+                        crate::aim::tick(ENTRY_ID, fighter.lua_state_agent, module_accessor, boss_boma, !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID));
                         if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) == false
                             && StatusModule::status_kind(boss_boma)
                                 != *ITEM_MASTERHAND_STATUS_KIND_GOOPAA

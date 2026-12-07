@@ -5,11 +5,13 @@ use smash::app::{
     BattleObjectModuleAccessor as Host, FighterUtil,
 };
 use smash::lua2cpp::L2CFighterCommon;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 const NONE: u32 = u32::MAX;
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static HEALTH: [AtomicU64; MAX_FIGHTERS] = [const { AtomicU64::new(u64::MAX) }; MAX_FIGHTERS];
+// Max HP in tenths, by HUD slot, published alongside HEALTH for the colour.
+static CAP: [AtomicU32; MAX_FIGHTERS] = [const { AtomicU32::new(0) }; MAX_FIGHTERS];
 
 fn pack(owner: u32, value: u32) -> u64 {
     ((owner as u64) << 32) | value as u64
@@ -88,7 +90,8 @@ impl Frame {
 
     pub(super) unsafe fn observe(&mut self, host: *mut Host, cap: Option<f32>) {
         if let Some(e) = self.slot.filter(|_| !FighterUtil::is_hp_mode(host)) {
-            let Some(hp) = cap.and_then(|cap| health_tenths(cap, DamageModule::damage(host, 0)))
+            let Some((cap, hp)) =
+                cap.and_then(|cap| Some((cap, health_tenths(cap, DamageModule::damage(host, 0))?)))
             else {
                 return;
             };
@@ -102,6 +105,7 @@ impl Frame {
                 return;
             }
             self.value = (no << 16) | hp;
+            CAP[no as usize].store((cap * 10.0) as u32, Relaxed);
             // Pause -> Retry can replace the host without a matching on_start.
             // Only the fighter actually occupying the entry can take it back.
             let slot = &HEALTH[e];
@@ -157,6 +161,11 @@ impl Drop for Frame {
 const SLOT_END: usize = 0x139e0cc;
 const LAYOUT_READY: usize = 0x139b79c;
 const WRITE_DIGITS: usize = 0x1b7cab0;
+// Where the three native readout updates (per frame, and two resets) have just
+// looked up the number's base colour from the damage gradient: w0 holds the
+// packed RGBA, and the paired register holds the HUD slot. The hit flash is
+// blended on top afterwards, so replacing w0 keeps it.
+const BASE_COLOUR: [(usize, usize); 3] = [(0x141c2d4, 21), (0x141c820, 23), (0x141ce0c, 23)];
 const SIGNATURE: &[(usize, u32)] = &[
     (LAYOUT_READY - 4, 0x941f373a),
     (LAYOUT_READY, 0xf94006e8),
@@ -176,6 +185,15 @@ const SIGNATURE: &[(usize, u32)] = &[
     (0x1b6d024, 0xf9413a80),
     (0x1b6d048, 0xf9414280),
     (0x1395e2c, 0xbd41490a),
+    (0x141bfd8, 0x2a0003f5),
+    (0x141c2d0, 0x947bd474),
+    (0x141c2d4, 0x12001c08),
+    (0x141c7fc, 0x2a0003f7),
+    (0x141c81c, 0x947bd321),
+    (0x141c820, 0x12001c08),
+    (0x141cde8, 0x2a0003f7),
+    (0x141ce08, 0x947bd1a6),
+    (0x141ce0c, 0x12001c08),
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -215,6 +233,48 @@ unsafe fn shared_call(text: usize, len: usize, a: usize, b: usize) -> Option<usi
 
 unsafe extern "C" fn reset_layout(_: &skyline::hooks::InlineCtx) {
     UNDO = [None; 8];
+}
+
+/// Packed RGBA (red in the low byte) for a boss with `frac` of its HP left.
+/// The game's own damage colours, but spread over the HP fraction: white down
+/// to half, then orange, red, and its 170%+ dark red at zero.
+fn health_colour(frac: f32) -> u32 {
+    const STOPS: [(f32, [f32; 3]); 5] = [
+        (0.5, [255., 255., 255.]),
+        (0.35, [255., 155., 0.]),
+        (0.2, [255., 80., 0.]),
+        (0.1, [255., 0., 0.]),
+        (0.0, [102., 0., 8.]),
+    ];
+    let frac = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 1.0 };
+    let i = STOPS.iter().position(|s| frac >= s.0).unwrap_or(STOPS.len() - 1);
+    let rgb = if i == 0 {
+        STOPS[0].1
+    } else {
+        let ((hi, a), (lo, b)) = (STOPS[i - 1], STOPS[i]);
+        let t = (frac - lo) / (hi - lo);
+        [0, 1, 2].map(|c| b[c] + (a[c] - b[c]) * t)
+    };
+    0xff00_0000 | rgb.iter().rev().fold(0, |acc, &c| (acc << 8) | c.round() as u32)
+}
+
+unsafe fn recolour(ctx: &mut skyline::hooks::InlineCtx, slot_reg: usize) {
+    let slot = ctx.registers[slot_reg].w() as usize;
+    if slot >= MAX_FIGHTERS {
+        return;
+    }
+    let (hp, cap) = (slot_health(&HEALTH, slot), CAP[slot].load(Relaxed));
+    if hp != NONE && cap != 0 {
+        ctx.registers[0].set_x(health_colour(hp as f32 / cap as f32) as u64);
+    }
+}
+
+unsafe extern "C" fn colour_w21(ctx: &mut skyline::hooks::InlineCtx) {
+    recolour(ctx, 21)
+}
+
+unsafe extern "C" fn colour_w23(ctx: &mut skyline::hooks::InlineCtx) {
+    recolour(ctx, 23)
 }
 
 unsafe extern "C" fn after_slot(ctx: &skyline::hooks::InlineCtx) {
@@ -342,6 +402,10 @@ pub(super) fn install() {
         ));
         A64InlineHook((text + LAYOUT_READY) as _, reset_layout as _);
         A64InlineHook((text + SLOT_END) as _, after_slot as _);
+        for (off, reg) in BASE_COLOUR {
+            let hook = if reg == 21 { colour_w21 as usize } else { colour_w23 as usize };
+            A64InlineHook((text + off) as _, hook as _);
+        }
         ENABLED.store(true, Relaxed);
     }
 }
@@ -349,6 +413,21 @@ pub(super) fn install() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_colour_stays_white_until_half_then_reddens() {
+        use super::health_colour;
+        assert_eq!(health_colour(1.0), 0xffff_ffff);
+        assert_eq!(health_colour(0.5), 0xffff_ffff);
+        assert_eq!(health_colour(0.35), 0xff00_9bff);
+        assert_eq!(health_colour(0.1), 0xff00_00ff);
+        assert_eq!(health_colour(0.0), 0xff08_0066);
+        assert_eq!(health_colour(f32::NAN), 0xffff_ffff);
+        // Green fades as HP drops, and stays full red until the last tenth.
+        let g = |f: f32| (health_colour(f) >> 8) & 0xff;
+        assert!(g(0.45) > g(0.35) && g(0.35) > g(0.25) && g(0.25) > g(0.15) && g(0.15) > g(0.1));
+        assert!((10..=100).all(|i| health_colour(i as f32 / 100.0) & 0xff == 0xff));
+    }
 
     #[test]
     fn reads_remaining_health_not_damage_or_max_hp() {

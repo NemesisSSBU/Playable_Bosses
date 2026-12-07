@@ -1464,6 +1464,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             let boss_boma = sv_battle_object::module_accessor(
                                 BOSS_ID[boss_helpers::entry_id(module_accessor)],
                             );
+                            crate::aim::tick(ENTRY_ID, fighter.lua_state_agent, module_accessor, boss_boma, true);
                             if CONTROLLABLE[ENTRY_ID] && !TRANSFORMED_MODE[ENTRY_ID] {
                                 if MotionModule::motion_kind(boss_boma) != smash::hash40("wait") {
                                     MotionModule::change_motion(

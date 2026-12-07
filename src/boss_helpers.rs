@@ -11,6 +11,7 @@ use smash::phx::Hash40;
 use smash::phx::Vector3f;
 
 static mut FIGHTER_MANAGER_ADDR: usize = 0;
+static mut ITEM_MANAGER_ADDR: usize = 0;
 static mut LAST_TRANSITION_BLOCK_SIGNATURE: [u64; 8] = [u64::MAX; 8];
 static mut LAST_STATUS_TRACE_SIGNATURE: [u64; 8] = [u64::MAX; 8];
 static mut LAST_SCENE_PHASE_SIGNATURE: [u64; 8] = [u64::MAX; 8];
@@ -83,6 +84,21 @@ pub unsafe fn fighter_manager() -> *mut FighterManager {
         return std::ptr::null_mut();
     }
     *(FIGHTER_MANAGER_ADDR as *mut *mut FighterManager)
+}
+
+pub unsafe fn item_manager() -> *mut smash::app::ItemManager {
+    if ITEM_MANAGER_ADDR == 0 {
+        LookupSymbol(
+            &raw mut ITEM_MANAGER_ADDR,
+            "_ZN3lib9SingletonIN3app11ItemManagerEE9instance_E\0"
+                .as_bytes()
+                .as_ptr(),
+        );
+    }
+    if ITEM_MANAGER_ADDR == 0 {
+        return std::ptr::null_mut();
+    }
+    *(ITEM_MANAGER_ADDR as *mut *mut smash::app::ItemManager)
 }
 
 #[inline(always)]
@@ -1768,6 +1784,29 @@ pub unsafe fn request_hidden_host_stock_drain(
     }
     if stock_count_entry(fighter_manager, entry_id) == 0 {
         *stop = true;
+    }
+}
+
+/// Make the next DEAD the hidden host's last one.
+///
+/// Hardware 2026-12-06 (13.0.5): while the light/dark partner is alive the
+/// engine never rebirths a dead Galeem/Dharkon host out of STANDBY, so draining
+/// one stock per life never reaches zero and the match cannot end.
+/// `FighterInformation::stock_count` is `ldr x8,[x0,#8]; ldr w0,[x8,#0xd8]`;
+/// the write only happens when that field reads back the engine's own count.
+pub unsafe fn spend_hidden_host_spare_stocks(fighter_manager: *mut FighterManager, entry_id: usize) {
+    let info = fighter_information_entry(fighter_manager, entry_id);
+    if info.is_null() {
+        return;
+    }
+    let data = *((info as *const u8).add(8) as *const *mut u8);
+    if data.is_null() {
+        return;
+    }
+    let stock = data.add(0xD8) as *mut u32;
+    let native = FighterInformation::stock_count(info);
+    if u64::from(*stock) == native && native > 1 {
+        *stock = 1;
     }
 }
 
