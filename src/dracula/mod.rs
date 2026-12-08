@@ -42,9 +42,9 @@ pub unsafe fn check_status() -> bool {
 
 pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
     if TRANSFORMED_MODE[entry] {
-        crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DRACULA2, options.dracula_phase_2_hp())
+        crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DRACULA2, crate::party::hp(entry, options.dracula_phase_2_hp()))
     } else {
-        crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DRACULA, options.dracula_phase_1_hp())
+        crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DRACULA, crate::party::hp(entry, options.dracula_phase_1_hp()))
     }
 }
 
@@ -1254,8 +1254,8 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     }
 
                     if sv_information::is_ready_go() == true {
-                        let phase_hp = CONFIG.options.dracula_phase_1_hp();
-                        let hp = CONFIG.options.dracula_phase_2_hp();
+                        let phase_hp = crate::party::hp(ENTRY_ID, CONFIG.options.dracula_phase_1_hp());
+                        let hp = crate::party::hp(ENTRY_ID, CONFIG.options.dracula_phase_2_hp());
                         if StatusModule::status_kind(boss_boma) != *ITEM_STATUS_KIND_DEAD
                             && StatusModule::status_kind(boss_boma) != *ITEM_STATUS_KIND_TRANS_PHASE
                             && StatusModule::status_kind(boss_boma)
@@ -1303,7 +1303,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if StatusModule::status_kind(boss_boma)
                                         != *ITEM_STATUS_KIND_DEAD
                                     {
-                                        let hp = CONFIG.options.dracula_phase_2_hp();
+                                        let hp = crate::party::hp(ENTRY_ID, CONFIG.options.dracula_phase_2_hp());
                                         DamageModule::heal(module_accessor, -1.0 * hp, 0);
                                         CONTROLLABLE[ENTRY_ID] = false;
                                         StatusModule::change_status_request_from_script(
@@ -2127,6 +2127,32 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             }
                         }
 
+                        // Final Smash: a claimed Smash Ball turns B into a fire storm (phase 1)
+                        // or a Shock Wave, Homing Shot and Squash chain (phase 2).
+                        let final_smash = if TRANSFORMED_MODE[ENTRY_ID] {
+                            [
+                                *ITEM_DRACULA2_STATUS_KIND_SHOCK_WAVE,
+                                *ITEM_DRACULA2_STATUS_KIND_HOMING_SHOT_START,
+                                *ITEM_DRACULA2_STATUS_KIND_SQUASH_START,
+                            ]
+                        } else {
+                            [
+                                *ITEM_DRACULA_STATUS_KIND_ATTACK_PILLAR_START,
+                                *ITEM_DRACULA_STATUS_KIND_ATTACK_3WAY_START,
+                                *ITEM_DRACULA_STATUS_KIND_ATTACK_PILLAR_START,
+                            ]
+                        };
+                        if crate::final_smash::tick(
+                            fighter,
+                            ENTRY_ID,
+                            module_accessor,
+                            boss_boma,
+                            CONTROLLABLE[ENTRY_ID],
+                            !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) && !DEAD[ENTRY_ID],
+                            &final_smash,
+                        ) {
+                            CONTROLLABLE[ENTRY_ID] = false;
+                        }
                         if CONTROLLABLE[ENTRY_ID] == true {
                             if TRANSFORMED_MODE[ENTRY_ID] == false {
                                 if DEAD[ENTRY_ID] == false {

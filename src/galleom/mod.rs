@@ -71,7 +71,7 @@ unsafe fn store_galleom_runtime(slot: *mut BossCommonRuntime) {
 }
 
 pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
-    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_GALLEOM, options.galleom_hp())
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_GALLEOM, crate::party::hp(entry, options.galleom_hp()))
 }
 
 pub unsafe fn reset_match_state(entry_id: usize) {
@@ -1188,7 +1188,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         if FighterUtil::is_hp_mode(module_accessor) == false {
-                            let hp = CONFIG.options.galleom_hp();
+                            let hp = crate::party::hp(ENTRY_ID, CONFIG.options.galleom_hp());
                             if DamageModule::damage(module_accessor, 0) >= hp {
                                 if !DEAD {
                                     CONTROLLABLE = false;
@@ -1374,7 +1374,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                     }
 
-                    let rage_hp = CONFIG.options.galleom_rage_hp.unwrap_or(385.0);
+                    let rage_hp = crate::party::rage(ENTRY_ID, CONFIG.options.galleom_rage_hp.unwrap_or(385.0), CONFIG.options.galleom_hp());
                     if DamageModule::damage(module_accessor, 0) >= rage_hp
                         && !DEAD
                         && sv_information::is_ready_go()
@@ -1600,6 +1600,22 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             }
                         }
 
+                        // Final Smash: a claimed Smash Ball turns B into Missiles, Double Arm Press, Double Lariat.
+                        if crate::final_smash::tick(
+                            fighter,
+                            ENTRY_ID,
+                            module_accessor,
+                            boss_boma,
+                            CONTROLLABLE,
+                            !DEAD,
+                            &[
+                                *ITEM_GALLEOM_STATUS_KIND_MISSILE,
+                                *ITEM_GALLEOM_STATUS_KIND_DOUBLE_ARM_PRESS,
+                                *ITEM_GALLEOM_STATUS_KIND_DOUBLE_LARIAT_SQUAT,
+                            ],
+                        ) {
+                            CONTROLLABLE = false;
+                        }
                         if CONTROLLABLE == true {
                             if DEAD == false {
                                 if sv_information::is_ready_go() == true {

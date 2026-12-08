@@ -65,7 +65,7 @@ unsafe fn store_rathalos_runtime(slot: *mut BossCommonRuntime) {
 }
 
 pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
-    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_LIOLEUSBOSS, options.rathalos_hp())
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_LIOLEUSBOSS, crate::party::hp(entry, options.rathalos_hp()))
 }
 
 pub unsafe fn reset_match_state(entry_id: usize) {
@@ -1256,7 +1256,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     if sv_information::is_ready_go() == true {
                         if DEAD == false {
                             if FighterUtil::is_hp_mode(module_accessor) == false {
-                                let hp = CONFIG.options.rathalos_hp();
+                                let hp = crate::party::hp(ENTRY_ID, CONFIG.options.rathalos_hp());
                                 if DamageModule::damage(module_accessor, 0) >= hp {
                                     CONTROLLABLE = false;
                                     DEAD = true;
@@ -2042,6 +2042,30 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             }
                         }
 
+                        // Final Smash: a claimed Smash Ball turns B into a charged fireball
+                        // (about 12 s on its own), then two triple fireballs.
+                        let (charged, triple) = if GROUNDED[ENTRY_ID] {
+                            (
+                                *ITEM_LIOLEUSBOSS_STATUS_KIND_ATTACK_CHARGE_FIREBALL_START,
+                                *ITEM_LIOLEUSBOSS_STATUS_KIND_ATTACK_FIREBALL3_START,
+                            )
+                        } else {
+                            (
+                                *ITEM_LIOLEUSBOSS_STATUS_KIND_ATTACK_CHARGE_FIREBALL_START_AIR,
+                                *ITEM_LIOLEUSBOSS_STATUS_KIND_ATTACK_FIREBALL3_AIR_START,
+                            )
+                        };
+                        if crate::final_smash::tick(
+                            fighter,
+                            ENTRY_ID,
+                            module_accessor,
+                            boss_boma,
+                            CONTROLLABLE,
+                            !DEAD,
+                            &[charged, triple, triple],
+                        ) {
+                            CONTROLLABLE = false;
+                        }
                         if CONTROLLABLE == true
                             && GROUNDED[ENTRY_ID] == true
                             && DEAD == false

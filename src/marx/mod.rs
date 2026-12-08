@@ -94,7 +94,7 @@ unsafe fn store_marx_runtime(slot: *mut BossCommonRuntime) {
 }
 
 pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
-    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_MARX, options.marx_hp())
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_MARX, crate::party::hp(entry, options.marx_hp()))
 }
 
 pub unsafe fn reset_match_state(entry_id: usize) {
@@ -1267,7 +1267,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         if FighterUtil::is_hp_mode(module_accessor) == false {
-                            let hp = CONFIG.options.marx_hp();
+                            let hp = crate::party::hp(ENTRY_ID, CONFIG.options.marx_hp());
                             if DamageModule::damage(module_accessor, 0) >= hp {
                                 if DEAD == false {
                                     CONTROLLABLE = false;
@@ -1732,6 +1732,23 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 };
                                 PostureModule::add_pos(boss_boma, &pos);
                             }
+                        }
+                        // Final Smash: a claimed Smash Ball turns B into two Black Holes.
+                        if crate::final_smash::tick(
+                            fighter,
+                            ENTRY_ID,
+                            module_accessor,
+                            boss_boma,
+                            CONTROLLABLE,
+                            !DEAD,
+                            &[
+                                *ITEM_MARX_STATUS_KIND_ATTACK_BLACK_HOLE_READY,
+                                *ITEM_MARX_STATUS_KIND_ATTACK_BLACK_HOLE_READY,
+                            ],
+                        ) {
+                            CONTROLLABLE = false;
+                            CONTROLLER_X = 0.0;
+                            CONTROLLER_Y = 0.0;
                         }
                         if CONTROLLABLE == true {
                             if DEAD == false {

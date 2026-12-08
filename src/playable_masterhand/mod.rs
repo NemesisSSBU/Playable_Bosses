@@ -108,7 +108,7 @@ unsafe fn reset_playable_masterhand_state(entry_id: usize) {
 }
 
 pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
-    tracked_world_masterhand(entry).map(|_| options.wol_master_hand_hp())
+    tracked_world_masterhand(entry).map(|_| crate::party::hp(entry, options.wol_master_hand_hp()))
 }
 
 pub unsafe fn reset_match_state(entry_id: usize) {
@@ -1378,7 +1378,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         JostleModule::set_status(module_accessor, false);
-                        let hp = CONFIG.options.wol_master_hand_hp();
+                        let hp = crate::party::hp(ENTRY_ID, CONFIG.options.wol_master_hand_hp());
                         if DamageModule::damage(module_accessor, 0) >= hp
                             && FighterUtil::is_hp_mode(module_accessor) == false
                         {
@@ -1705,6 +1705,22 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 PostureModule::set_pos(boss_boma, &boss_pos);
                             }
 
+                            // Final Smash: a claimed Smash Ball turns B into Iron Ball, Chakram, Finger Laser.
+                            if crate::final_smash::tick(
+                                fighter,
+                                ENTRY_ID,
+                                module_accessor,
+                                boss_boma,
+                                CONTROLLABLE,
+                                !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) && !DEAD,
+                                &[
+                                    *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_START,
+                                    *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_START,
+                                    *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM,
+                                ],
+                            ) {
+                                CONTROLLABLE = false;
+                            }
                             if sv_information::is_ready_go() == true
                                 && StatusModule::status_kind(boss_boma)
                                     != *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN

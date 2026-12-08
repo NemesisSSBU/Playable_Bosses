@@ -169,7 +169,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     DamageModule::set_reaction_mul_4th(module_accessor, 0.0);
                 }
 
-                let hp = CONFIG.options.giga_bowser_hp();
+                let hp = crate::party::hp(ENTRY_ID, CONFIG.options.giga_bowser_hp());
                 hud.observe(module_accessor, Some(hp));
                 let lifecycle_blocked = status == *FIGHTER_STATUS_KIND_DEAD
                     || status == *FIGHTER_STATUS_KIND_REBIRTH

@@ -68,7 +68,7 @@ unsafe fn store_ganon_runtime(slot: *mut BossCommonRuntime) {
 }
 
 pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
-    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_GANONBOSS, options.ganon_hp())
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_GANONBOSS, crate::party::hp(entry, options.ganon_hp()))
 }
 
 pub unsafe fn reset_match_state(entry_id: usize) {
@@ -1070,7 +1070,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         if FighterUtil::is_hp_mode(module_accessor) == false {
-                            let hp = CONFIG.options.ganon_hp();
+                            let hp = crate::party::hp(ENTRY_ID, CONFIG.options.ganon_hp());
                             if DamageModule::damage(module_accessor, 0) >= hp {
                                 if DEAD == false {
                                     CONTROLLABLE = false;
@@ -1695,6 +1695,22 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
 
                         if sv_information::is_ready_go() == true {
+                            // Final Smash: a claimed Smash Ball turns B into Thunder Slash, Spin Slash, Thunder Slash.
+                            if crate::final_smash::tick(
+                                fighter,
+                                ENTRY_ID,
+                                module_accessor,
+                                boss_boma,
+                                CONTROLLABLE,
+                                !DEAD,
+                                &[
+                                    *ITEM_GANONBOSS_STATUS_KIND_ATTACK_THUNDER_SLASH_START,
+                                    *ITEM_GANONBOSS_STATUS_KIND_ATTACK_SPIN_SLASH_START,
+                                    *ITEM_GANONBOSS_STATUS_KIND_ATTACK_THUNDER_SLASH_START,
+                                ],
+                            ) {
+                                CONTROLLABLE = false;
+                            }
                             if CONTROLLABLE == true
                                 && StatusModule::status_kind(boss_boma)
                                     != *ITEM_GANONBOSS_STATUS_KIND_DOWN_START

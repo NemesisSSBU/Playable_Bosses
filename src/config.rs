@@ -8,6 +8,14 @@ use std::process::exit;
 pub struct Options {
     #[serde(rename = "BOSS_HP_HUD")]
     pub boss_hp_hud: Option<bool>,
+    #[serde(rename = "BOSS_HP_BAR")]
+    pub boss_hp_bar: Option<bool>,
+    #[serde(rename = "BOSS_STACKING")]
+    pub boss_stacking: Option<bool>,
+    #[serde(rename = "PARTY_HP_SCALING")]
+    pub party_hp_scaling: Option<bool>,
+    #[serde(rename = "BOSS_FINAL_SMASH")]
+    pub boss_final_smash: Option<bool>,
     #[serde(rename = "FULL_STUN_DURATION")]
     pub full_stun_duration: Option<bool>,
     #[serde(rename = "GIGA_BOWSER_NORMAL")]
@@ -245,6 +253,8 @@ mod tests {
         assert_eq!(cfg.options.boss_hp_hud, Some(false));
         let shipped: super::Config = toml::from_str(include_str!("../Bosses/config.toml")).unwrap();
         assert_eq!(shipped.options.boss_hp_hud, Some(true));
+        assert_eq!(shipped.options.boss_hp_bar, Some(true));
+        assert_eq!(shipped.options.boss_stacking, Some(true));
     }
 
     use super::*;

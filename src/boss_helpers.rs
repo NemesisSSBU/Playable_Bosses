@@ -1591,45 +1591,56 @@ pub unsafe fn stop_hidden_host_mario_result_sfx(module_accessor: *mut BattleObje
 
 const MARIO_STAMINA_KNOCKOUT_VOICE: &str = "vc_mario_knockout";
 
+const DEATH_VOICE_NAMES: [&str; 33] = [
+    MARIO_STAMINA_KNOCKOUT_VOICE,
+    "seq_mario_rnd_knockout",
+    "seq_mario_rnd_dead",
+    "seq_mario_rnd_furafura",
+    "death",
+    "dead",
+    "hp_battle_damage_reaction",
+    "hp_battle_knockout_dead_frame",
+    "hp_battle_knockout_reaction",
+    "hp_battle_knockout_slow_frame",
+    "hp_battle_knockout_slow_mag",
+    "vc_mario_damage01",
+    "vc_mario_damage02",
+    "vc_mario_damagefly01",
+    "vc_mario_damagefly02",
+    "vc_mario_ottotto",
+    "vc_mario_furafura",
+    "vc_mario_missfoot01",
+    "vc_mario_missfoot02",
+    "vc_mario_001",
+    "vc_mario_002",
+    "vc_mario_005",
+    "vc_mario_006",
+    "vc_mario_007",
+    "se_mario_damage_s",
+    "se_mario_damage_m",
+    "se_mario_damage_l",
+    "se_mario_down",
+    "se_common_blowaway_s",
+    "se_common_blowaway_m",
+    "se_common_blowaway_l",
+    "se_common_spirits_damage",
+    "se_common_spirits_end",
+];
+// Hashed at compile time: this list is stopped twice a frame on every boss host.
+const DEATH_VOICE_HASHES: [Hash40; DEATH_VOICE_NAMES.len()] = {
+    let mut out = [Hash40 { hash: 0 }; DEATH_VOICE_NAMES.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = Hash40 { hash: smash::hash40(DEATH_VOICE_NAMES[i]) };
+        i += 1;
+    }
+    out
+};
+
 #[inline(always)]
 unsafe fn stop_mario_death_voice_hashes(module_accessor: *mut BattleObjectModuleAccessor) {
-    const DEATH_VOICE_HASHES: &[&str] = &[
-        MARIO_STAMINA_KNOCKOUT_VOICE,
-        "seq_mario_rnd_knockout",
-        "seq_mario_rnd_dead",
-        "seq_mario_rnd_furafura",
-        "death",
-        "dead",
-        "hp_battle_damage_reaction",
-        "hp_battle_knockout_dead_frame",
-        "hp_battle_knockout_reaction",
-        "hp_battle_knockout_slow_frame",
-        "hp_battle_knockout_slow_mag",
-        "vc_mario_damage01",
-        "vc_mario_damage02",
-        "vc_mario_damagefly01",
-        "vc_mario_damagefly02",
-        "vc_mario_ottotto",
-        "vc_mario_furafura",
-        "vc_mario_missfoot01",
-        "vc_mario_missfoot02",
-        "vc_mario_001",
-        "vc_mario_002",
-        "vc_mario_005",
-        "vc_mario_006",
-        "vc_mario_007",
-        "se_mario_damage_s",
-        "se_mario_damage_m",
-        "se_mario_damage_l",
-        "se_mario_down",
-        "se_common_blowaway_s",
-        "se_common_blowaway_m",
-        "se_common_blowaway_l",
-        "se_common_spirits_damage",
-        "se_common_spirits_end",
-    ];
     for hash in DEATH_VOICE_HASHES {
-        SoundModule::stop_se(module_accessor, Hash40::new(hash), 0);
+        SoundModule::stop_se(module_accessor, hash, 0);
     }
 }
 
@@ -2217,6 +2228,9 @@ mod tests {
     #[test]
     fn stamina_knockout_uses_the_dedicated_mario_knockout_voice() {
         assert_eq!(MARIO_STAMINA_KNOCKOUT_VOICE, "vc_mario_knockout");
+        for (name, hash) in super::DEATH_VOICE_NAMES.iter().zip(super::DEATH_VOICE_HASHES) {
+            assert_eq!(hash.hash, smash::phx::Hash40::new(name).hash, "{name}");
+        }
     }
 
     #[test]

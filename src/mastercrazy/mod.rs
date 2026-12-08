@@ -3081,8 +3081,8 @@ pub unsafe fn invalidate_transition_tracking(entry_id: usize) {
 }
 
 pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
-    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_MASTERHAND, options.master_hand_hp())
-        .or_else(|| crate::boss_hud::tracked_cap(&raw const BOSS_ID_2, entry, *ITEM_KIND_CRAZYHAND, options.crazy_hand_hp()))
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_MASTERHAND, crate::party::hp(entry, options.master_hand_hp()))
+        .or_else(|| crate::boss_hud::tracked_cap(&raw const BOSS_ID_2, entry, *ITEM_KIND_CRAZYHAND, crate::party::hp(entry, options.crazy_hand_hp())))
 }
 
 pub unsafe fn reset_match_state(entry_id: usize) {
@@ -5297,7 +5297,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         if FighterUtil::is_hp_mode(module_accessor) == false {
-                            let hp = CONFIG.options.master_hand_hp();
+                            let hp = crate::party::hp(ENTRY_ID, CONFIG.options.master_hand_hp());
                             if DamageModule::damage(module_accessor, 0) >= hp {
                                 // HEALTH
                                 if MASTER_STATE[ENTRY_ID].dead == false {
@@ -6830,42 +6830,6 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
                                 boss_boma, 1.1,
                             );
-                            //Boss Control Stick Movement
-                            if ControlModule::get_stick_x(module_accessor) <= 0.001 {
-                                let pos = Vector3f {
-                                    x: ControlModule::get_stick_x(module_accessor) * 2.2,
-                                    y: 0.0,
-                                    z: 0.0,
-                                };
-                                PostureModule::add_pos(boss_boma, &pos);
-                            }
-
-                            if ControlModule::get_stick_x(module_accessor) >= -0.001 {
-                                let pos = Vector3f {
-                                    x: ControlModule::get_stick_x(module_accessor) * 2.2,
-                                    y: 0.0,
-                                    z: 0.0,
-                                };
-                                PostureModule::add_pos(boss_boma, &pos);
-                            }
-
-                            if ControlModule::get_stick_y(module_accessor) <= 0.001 {
-                                let pos = Vector3f {
-                                    x: 0.0,
-                                    y: ControlModule::get_stick_y(module_accessor) * 2.2,
-                                    z: 0.0,
-                                };
-                                PostureModule::add_pos(boss_boma, &pos);
-                            }
-
-                            if ControlModule::get_stick_y(module_accessor) >= -0.001 {
-                                let pos = Vector3f {
-                                    x: 0.0,
-                                    y: ControlModule::get_stick_y(module_accessor) * 2.2,
-                                    z: 0.0,
-                                };
-                                PostureModule::add_pos(boss_boma, &pos);
-                            }
                         }
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MASTERHAND_STATUS_KIND_HIKOUKI_END
@@ -7965,6 +7929,29 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 PostureModule::add_pos(boss_boma, &pos);
                             }
                         }
+                    }
+                    // Final Smash: Master Hand calls a Crazy Hand teammate in for a Finder;
+                    // alone, it fires Iron Ball, Chakram and Finger Laser.
+                    let lua = fighter.lua_state_agent;
+                    if crate::final_smash::tick_with(
+                        fighter,
+                        ENTRY_ID,
+                        module_accessor,
+                        boss_boma,
+                        MASTER_STATE[ENTRY_ID].controllable,
+                        !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
+                            && !MASTER_STATE[ENTRY_ID].dead,
+                        &[
+                            *ITEM_MASTERHAND_STATUS_KIND_IRON_BALL_START,
+                            *ITEM_MASTERHAND_STATUS_KIND_CHAKRAM_START,
+                            *ITEM_MASTERHAND_STATUS_KIND_YUBI_BEAM,
+                        ],
+                        || {
+                            let crazy = current_crazy_boma();
+                            !crazy.is_null() && start_finder_pair(lua, crazy)
+                        },
+                    ) {
+                        MASTER_STATE[ENTRY_ID].controllable = false;
                     }
                     if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) == false
                         && StatusModule::status_kind(boss_boma)
@@ -9234,7 +9221,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
 
                     if sv_information::is_ready_go() == true {
                         if FighterUtil::is_hp_mode(module_accessor) == false {
-                            let hp = CONFIG.options.crazy_hand_hp();
+                            let hp = crate::party::hp(ENTRY_ID_2, CONFIG.options.crazy_hand_hp());
                             if DamageModule::damage(module_accessor, 0) >= hp {
                                 // HEALTH
                                 if CRAZY_STATE[ENTRY_ID_2].dead == false {
@@ -10354,6 +10341,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                 };
                                 PostureModule::add_pos(boss_boma_2, &pos);
                             }
+                            crate::aim::tick(ENTRY_ID_2, fighter.lua_state_agent, module_accessor, boss_boma_2, !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2));
                             if StatusModule::status_kind(boss_boma_2)
                                 == *ITEM_CRAZYHAND_STATUS_KIND_DRILL_START
                             {
@@ -11520,42 +11508,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                     boss_boma_2,
                                     1.4,
                                 );
-                                //Boss Control Stick Movement
-                                if ControlModule::get_stick_x(module_accessor) <= 0.001 {
-                                    let pos = Vector3f {
-                                        x: ControlModule::get_stick_x(module_accessor) * 2.0,
-                                        y: 0.0,
-                                        z: 0.0,
-                                    };
-                                    PostureModule::add_pos(boss_boma_2, &pos);
-                                }
-
-                                if ControlModule::get_stick_x(module_accessor) >= -0.001 {
-                                    let pos = Vector3f {
-                                        x: ControlModule::get_stick_x(module_accessor) * 2.0,
-                                        y: 0.0,
-                                        z: 0.0,
-                                    };
-                                    PostureModule::add_pos(boss_boma_2, &pos);
-                                }
-
-                                if ControlModule::get_stick_y(module_accessor) <= 0.001 {
-                                    let pos = Vector3f {
-                                        x: 0.0,
-                                        y: ControlModule::get_stick_y(module_accessor) * 2.0,
-                                        z: 0.0,
-                                    };
-                                    PostureModule::add_pos(boss_boma_2, &pos);
-                                }
-
-                                if ControlModule::get_stick_y(module_accessor) >= -0.001 {
-                                    let pos = Vector3f {
-                                        x: 0.0,
-                                        y: ControlModule::get_stick_y(module_accessor) * 2.0,
-                                        z: 0.0,
-                                    };
-                                    PostureModule::add_pos(boss_boma_2, &pos);
-                                }
                             }
                             if StatusModule::status_kind(boss_boma_2)
                                 == *ITEM_CRAZYHAND_STATUS_KIND_NIGIRU_HOMING
@@ -12449,6 +12401,26 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                 *ITEM_CRAZYHAND_STATUS_KIND_WAIT_TELEPORT,
                                 true,
                             );
+                        }
+                        // Final Smash: Crazy Hand calls a Master Hand teammate in for a Finder;
+                        // alone, it drops Bombs, a Gravity Ball and a Finger Laser.
+                        let lua = fighter.lua_state_agent;
+                        if crate::final_smash::tick_with(
+                            fighter,
+                            ENTRY_ID_2,
+                            module_accessor,
+                            boss_boma_2,
+                            CRAZY_STATE[ENTRY_ID_2].controllable,
+                            !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2)
+                                && !CRAZY_STATE[ENTRY_ID_2].dead,
+                            &[
+                                *ITEM_CRAZYHAND_STATUS_KIND_BOMB_ATTACK_START,
+                                *ITEM_CRAZYHAND_STATUS_KIND_GRAVITY_BALL_START,
+                                *ITEM_CRAZYHAND_STATUS_KIND_YUBI_BEAM,
+                            ],
+                            || start_finder_pair(lua, boss_boma_2),
+                        ) {
+                            CRAZY_STATE[ENTRY_ID_2].controllable = false;
                         }
                         if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2)
                             == false

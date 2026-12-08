@@ -12,6 +12,7 @@ mod ai_diagnostics;
 mod amiibo;
 mod amiibo_preview;
 mod boss_helpers;
+mod boss_bar;
 mod boss_hud;
 mod boss_runtime;
 mod boss_summon;
@@ -28,6 +29,9 @@ mod gigabowser;
 mod marx;
 mod mastercrazy;
 mod mob_smash;
+mod party;
+mod final_smash;
+mod light_dark;
 mod roster_summon;
 mod rage_return;
 mod training_menu;
@@ -329,6 +333,9 @@ unsafe extern "C" fn note_retry_host_start(fighter: &mut L2CFighterCommon) {
         if entry < MAX_FIGHTERS {
             // Record the native host start, never create or inspect battle items here.
             boss_hud::start_entry(entry, (*host).battle_object_id);
+            party::reset(entry);
+            final_smash::reset(entry);
+            light_dark::reset(entry);
             STARTED_RETRY_HOST[entry] =
                 POST_MATCH_TRACKING_INVALIDATED[entry].then_some((*host).battle_object_id);
         }
@@ -1662,6 +1669,11 @@ extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
             rathalos::frame(fighter);
             galleom::frame(fighter);
             ganon::frame(fighter);
+            // Human bosses took any Smash Ball above; a CPU boss's charge is
+            // dropped so its hidden Mario never runs Mario Finale.
+            if boss_helpers::is_hidden_host(module_accessor) {
+                WorkModule::off_flag(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLAG_FINAL);
+            }
             hud.observe_mario(module_accessor, stage_id);
             ai_diagnostics::log_item_host(module_accessor);
             ai_diagnostics::log_fighter_control_state(module_accessor);
@@ -3144,6 +3156,45 @@ fn patch_ui_layout_db(hash: u64, data: &mut [u8], mode: UiLayoutPatchMode) -> Op
     Some(written_size)
 }
 
+/// Master Hand's slot 1-7 art paths hold the condensed slot's bosses, so with
+/// BOSS_STACKING (and no condensed slot) his extra copies get his slot-0 art.
+static MASTER_HAND_SLOT_ART: once_cell::sync::OnceCell<Vec<(u64, String)>> =
+    once_cell::sync::OnceCell::new();
+const MASTER_HAND_ART_FAMILIES: [u8; 7] = [0, 1, 2, 3, 4, 7, 12];
+
+#[arc_callback]
+fn callback_master_hand_slot_art(hash: u64, data: &mut [u8]) -> Option<usize> {
+    let (_, base) = MASTER_HAND_SLOT_ART.get()?.iter().find(|(h, _)| *h == hash)?;
+    // The mod's own slot-0 file where it ships one, else the game's.
+    let shipped = config::CONFIG_DIR.as_ref().and_then(|dir| std::fs::read(format!("{dir}/{base}")).ok());
+    match shipped {
+        Some(bytes) => {
+            data.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+            Some(bytes.len())
+        }
+        None => load_original_file(arcropolis_api::hash40(base), data),
+    }
+}
+
+fn install_master_hand_slot_art() {
+    let mut art = Vec::new();
+    for family in MASTER_HAND_ART_FAMILIES {
+        let base = format!("ui/replace/chara/chara_{family}/chara_{family}_masterhand_00.bntx");
+        let size = config::CONFIG_DIR
+            .as_ref()
+            .and_then(|dir| std::fs::metadata(format!("{dir}/{base}")).ok())
+            .map_or(1 << 20, |m| (m.len() as usize).max(1 << 20));
+        for slot in 1..8 {
+            let path = format!("ui/replace/chara/chara_{family}/chara_{family}_masterhand_{slot:02}.bntx");
+            art.push((arcropolis_api::hash40(&path).as_u64(), base.clone(), size, path));
+        }
+    }
+    let _ = MASTER_HAND_SLOT_ART.set(art.iter().map(|(h, base, _, _)| (*h, base.clone())).collect());
+    for (_, _, size, path) in &art {
+        callback_master_hand_slot_art::install(path.as_str(), *size);
+    }
+}
+
 #[arc_callback]
 fn callback_koopag_layout(hash: u64, data: &mut [u8]) -> Option<usize> {
     patch_ui_layout_db(hash, data, UiLayoutPatchMode::Koopag)
@@ -3862,9 +3913,25 @@ fn enabled_boss_rows(
 static BOSS_DB_ROWS: once_cell::sync::OnceCell<Vec<BossCssOption>> =
     once_cell::sync::OnceCell::new();
 
+/// BOSS_STACKING: every color slot shows the boss's one costume, so up to eight
+/// players can pick the same boss (the CSS gives each copy its own slot).
+fn stack_boss_colors(row: &mut ParamStruct) -> bool {
+    let before = row.clone();
+    let first = CONDENSED_COLOR_MAP_FIELDS[0].map(|f| read_u8_field(row, to_hash40(f)).unwrap_or(0));
+    for fields in &CONDENSED_COLOR_MAP_FIELDS[1..] {
+        for (field, value) in fields.iter().zip(first) {
+            upsert_u8_field(row, to_hash40(field), value);
+        }
+    }
+    upsert_u8_field(row, to_hash40("color_num"), CONDENSED_NATIVE_COLOR_COUNT);
+    *row != before
+}
+
 #[arc_callback]
 fn callback_boss_roster(hash: u64, data: &mut [u8]) -> Option<usize> {
     let bosses = BOSS_DB_ROWS.get()?;
+    // Giga Bowser already has eight real costumes; the condensed slot uses its colors as bosses.
+    let stacking = CONFIG.options.boss_stacking.unwrap_or(true) && !condensed_css_enabled();
     patch_ui_db(hash, data, |rows| {
         let mut changed = false;
         for boss in bosses {
@@ -3881,6 +3948,11 @@ fn callback_boss_roster(hash: u64, data: &mut [u8]) -> Option<usize> {
                 BossCssOption::Rathalos => patch_rathalos(rows),
                 BossCssOption::WolMasterHand => patch_wolmh(rows),
             };
+            if stacking && !matches!(boss, BossCssOption::GigaBowser) && boss.standalone_enabled(&CONFIG.options) {
+                if let Some(row) = find_chara_row_mut(rows, boss.ui_chara_id()) {
+                    changed |= stack_boss_colors(row);
+                }
+            }
         }
         changed
     })
@@ -4070,12 +4142,14 @@ pub fn main() {
     unsafe { selection::restore_persisted_selections() };
     selection::install();
     boss_hud::install();
+    boss_bar::install();
     mob_smash::install();
     unsafe { roster_summon::install() };
     unsafe { training_menu::install() };
     amiibo::install_fought_record_fix();
 
     mastercrazy::install();
+    aim::install();
     // Always install the koopag agent. Amiibo preview scale and result-camera
     // observation live here. Boss-battle rules (no knockback, HP KO,
     // BOSS_RESPAWN) are gated per-frame by GIGA_BOWSER_NORMAL so an amiibo
@@ -4110,6 +4184,13 @@ pub fn main() {
 
     if enabled_stage_rows(opts).next().is_some() {
         callback_boss_stages::install("ui/param/database/ui_stage_db.prc", capacities.roster_and_stage);
+    }
+    if opts.boss_stacking.unwrap_or(true)
+        && !condensed_css
+        && !opts.custom_css.unwrap_or(false)
+        && BossCssOption::MasterHand.standalone_enabled(opts)
+    {
+        install_master_hand_slot_art();
     }
 }
 
@@ -4603,6 +4684,24 @@ mod condensed_css_tests {
                 assert_eq!(row, expected, "repeated callbacks must be idempotent");
             }
         }
+    }
+
+    #[test]
+    fn stacked_boss_has_eight_copies_of_its_one_costume() {
+        let mut row = ParamStruct(vec![(to_hash40("color_num"), ParamKind::U8(1))]);
+        for (slot, fields) in CONDENSED_COLOR_MAP_FIELDS.iter().enumerate() {
+            for (k, field) in fields.iter().enumerate() {
+                row.0.push((to_hash40(field), ParamKind::U8(slot as u8 * 3 + k as u8)));
+            }
+        }
+        assert!(stack_boss_colors(&mut row));
+        assert_eq!(read_u8_field(&row, to_hash40("color_num")), Some(8));
+        for fields in CONDENSED_COLOR_MAP_FIELDS {
+            for (k, field) in fields.iter().enumerate() {
+                assert_eq!(read_u8_field(&row, to_hash40(field)), Some(k as u8), "{field}");
+            }
+        }
+        assert!(!stack_boss_colors(&mut row), "repeated callbacks must be idempotent");
     }
 
     #[test]

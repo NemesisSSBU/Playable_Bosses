@@ -67,7 +67,10 @@ pub(super) unsafe fn tracked_cap(
     kind: i32,
     cap: f32,
 ) -> Option<f32> {
-    boss_helpers::tracked_item_by_kind(ids, entry, kind).map(|_| cap)
+    boss_helpers::tracked_item_by_kind(ids, entry, kind).map(|(id, item)| {
+        crate::boss_bar::seen(entry, id, item, kind);
+        cap
+    })
 }
 
 pub(super) struct Frame {
@@ -78,7 +81,7 @@ pub(super) struct Frame {
 
 impl Frame {
     pub(super) unsafe fn new(host: *mut Host) -> Self {
-        let active = ENABLED.load(Relaxed) && !host.is_null();
+        let active = (ENABLED.load(Relaxed) || crate::boss_bar::armed()) && !host.is_null();
         Self {
             slot: active
                 .then(|| boss_helpers::entry_id(host))
@@ -143,7 +146,10 @@ impl Frame {
             .or_else(|| crate::rathalos::hud_cap(e, o))
             .or_else(|| crate::galeem::hud_cap(e, o))
             .or_else(|| crate::dharkon::hud_cap(e, o));
-        self.observe(host, cap);
+        crate::boss_bar::observe(host, e, cap);
+        if ENABLED.load(Relaxed) {
+            self.observe(host, cap);
+        }
     }
 }
 

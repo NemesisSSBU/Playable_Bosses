@@ -26,6 +26,7 @@ enum Ctl {
     Face,  // the stick turns the boss before a charge
     Mirror, // a homing charge runs to the side Face picked
     Aim,   // the stick moves the point Dharkon's tentacles strike
+    Carry, // the stick shifts a flight path the game redraws every frame
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +62,8 @@ struct State {
 const IDLE: Own = Own { on: false, started: false, base_y: 0., lo: 0., hi: 0., x: 0., y: 0., aim: None, face: 0. };
 static STATE: Mutex<State> = Mutex::new(State { boss: [IDLE; 8], shots: Vec::new() });
 
-/// (control, units per frame, only while airborne)
+/// (control, units per frame, only once risen above the starting height:
+/// a jump once airborne, a drill once it climbs off screen for its fall)
 unsafe fn boss_rule(kind: i32, st: i32) -> Option<(Ctl, f32, bool)> {
     let t = [
         (*ITEM_KIND_GANONBOSS, *ITEM_GANONBOSS_STATUS_KIND_ATTACK_BIG_JUMP, Ctl::Slide, 3.0, true),
@@ -74,10 +76,12 @@ unsafe fn boss_rule(kind: i32, st: i32) -> Option<(Ctl, f32, bool)> {
         (*ITEM_KIND_GALLEOM, *ITEM_GALLEOM_STATUS_KIND_RUSH_CHARGE, Ctl::Face, 0.0, false),
         (*ITEM_KIND_DRACULA, *ITEM_DRACULA_STATUS_KIND_ATTACK_RUSH_START, Ctl::Face, 0.0, false),
         (*ITEM_KIND_DRACULA, *ITEM_DRACULA_STATUS_KIND_ATTACK_RUSH_MAIN, Ctl::Mirror, 0.0, false),
-        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, false),
-        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, false),
-        (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, false),
-        (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, false),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, true),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, true),
+        (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, true),
+        (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, true),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_HIKOUKI, Ctl::Carry, 2.2, false),
+        (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_HIKOUKI, Ctl::Carry, 2.0, false),
         (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_CRUSH_DOWN_LOOP, Ctl::Fly, 2.5, false),
         (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_STATIC_MISSILE_START, Ctl::Fly, 2.0, false),
         (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_STATIC_MISSILE_LOOP, Ctl::Fly, 2.0, false),
@@ -169,6 +173,7 @@ pub unsafe fn tick(entry: usize, lua: u64, host: *mut Boma, boss: *mut Boma, hum
     }
     let mut s = STATE.lock().unwrap();
     if !human || boss.is_null() {
+        CARRY.lock().unwrap()[n] = NO_CARRY;
         s.boss[n] = IDLE;
         s.shots.retain(|t| t.entry != n);
         return;
@@ -179,6 +184,9 @@ pub unsafe fn tick(entry: usize, lua: u64, host: *mut Boma, boss: *mut Boma, hum
     let kind = smash::app::utility::get_kind(&mut *boss);
     let st = StatusModule::status_kind(boss);
     let rule = boss_rule(kind, st);
+    if !matches!(rule, Some((Ctl::Carry, _, _))) {
+        CARRY.lock().unwrap()[n] = NO_CARRY;
+    }
     let own = &mut s.boss[n];
     let pos = *PostureModule::pos(boss);
     match rule {
@@ -220,6 +228,22 @@ pub unsafe fn tick(entry: usize, lua: u64, host: *mut Boma, boss: *mut Boma, hum
                 PostureModule::set_pos(boss, &Vector3f { x: own.x, y: own.y, z: pos.z });
             }
         }
+        // The game redraws the paper plane from its own path every frame, so
+        // the stick's offset is added where it does that, in `carry_pos`.
+        Some((Ctl::Carry, speed, _)) => {
+            let b = stage_box(dead_range(lua));
+            let mut all = CARRY.lock().unwrap();
+            let c = &mut all[n];
+            if c.boss != boss as usize || c.st != st {
+                *c = Carry { boss: boss as usize, st, b, ..NO_CARRY };
+            }
+            c.writes = 0;
+            if held {
+                let w = b.1 - b.0;
+                c.x = (c.x + sx * speed).max(-w).min(w);
+                c.y = (c.y + sy * speed).max(b.2 - b.3).min(b.3 - b.2);
+            }
+        }
         // Dracula's rush re-aims at its target when it starts and homes in on
         // it. If the player picked the other side, play its movement mirrored.
         Some((Ctl::Mirror, _, _)) => {
@@ -242,6 +266,44 @@ pub unsafe fn tick(entry: usize, lua: u64, host: *mut Boma, boss: *mut Boma, hum
     }
     let aiming = matches!(rule, Some((Ctl::Aim, _, _)));
     children(&mut s, n, lua, host, boss, sx, sy, held, aiming);
+}
+
+#[derive(Clone, Copy)]
+struct Carry {
+    boss: usize,
+    st: i32,
+    writes: u8, // the game's position writes since `tick`
+    x: f32,     // offset the stick has added
+    y: f32,
+    last: (f32, f32), // last position written with the offset
+    b: (f32, f32, f32, f32),
+}
+const NO_CARRY: Carry = Carry { boss: 0, st: 0, writes: 0, x: 0.0, y: 0.0, last: (f32::NAN, f32::NAN), b: (0.0, 0.0, 0.0, 0.0) };
+static CARRY: Mutex<[Carry; 8]> = Mutex::new([NO_CARRY; 8]);
+
+/// After `tick` the game writes the paper plane's position twice through
+/// `set_pos_2d`: first where it is (nudged), then its own path, and the second
+/// is what gets drawn, so the offset goes on there. An axis set to what this
+/// hook wrote last is the game keeping it, not moving it.
+#[skyline::hook(replace = PostureModule::set_pos_2d)]
+unsafe fn carry_pos(boss: *mut Boma, p: *const Vector2f) {
+    let mut q = *p;
+    if let Ok(mut all) = CARRY.lock() {
+        if let Some(c) = all.iter_mut().find(|c| c.boss != 0 && c.boss == boss as usize) {
+            c.writes = c.writes.saturating_add(1);
+            if c.writes >= 2 && (c.x != 0.0 || c.y != 0.0) && StatusModule::status_kind(boss) == c.st {
+                let x = if q.x == c.last.0 { q.x } else { q.x + c.x };
+                let y = if q.y == c.last.1 { q.y } else { q.y + c.y };
+                (q.x, q.y) = in_box(c.b, x, y, (q.x, q.y));
+                c.last = (q.x, q.y);
+            }
+        }
+    }
+    original!()(boss, &q)
+}
+
+pub fn install() {
+    skyline::install_hooks!(carry_pos);
 }
 
 /// Steer the boss's projectiles and point Dharkon's tentacles.

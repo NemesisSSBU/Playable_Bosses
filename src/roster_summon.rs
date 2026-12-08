@@ -7,7 +7,6 @@ use smash::{
         FighterEntryID,
     },
     lib::lua_const::*,
-    phx::Vector4f,
 };
 use std::sync::{
     atomic::{AtomicU8, Ordering},
@@ -25,11 +24,14 @@ struct Lease {
     born: u32,
     ai: usize,
     light: bool,
+    /// Loaded as the boss's own light/dark puppet (see `load_type`).
+    native: bool,
 }
 static LEASES: Mutex<[Option<Lease>; 8]> = Mutex::new([None; 8]);
 static LAST: Mutex<[i32; 8]> = Mutex::new([-1; 8]);
 static CPU_SITE: OnceLock<usize> = OnceLock::new();
 static MODE_BYTE: OnceLock<usize> = OnceLock::new();
+static METAMON_LOAD: OnceLock<usize> = OnceLock::new();
 static HUMAN_ROUTES: AtomicU8 = AtomicU8::new(0);
 /// Bosses whose body is hidden while their puppet fights.
 static HIDDEN: AtomicU8 = AtomicU8::new(0);
@@ -45,6 +47,9 @@ const PUPPET_LIFE: u32 = 480;
 const CPU_COOLDOWN: u32 = 600;
 /// Native puppets show sys_explosion_sign for their last 150 frames.
 const READY_FRAMES: u32 = 150;
+/// Frames a Ditto may take to release its fighter; a slow first load of the
+/// fighter can pass 300.
+const BIND_LIMIT: u32 = 600;
 
 // The native getter initializes the mode singleton before reading this byte.
 pub unsafe fn regular() -> bool {
@@ -76,6 +81,20 @@ fn release(n: usize) {
         }
     }
 }
+/// End a lease early without leaving its fighter behind as a CPU puppet: blow
+/// the puppet up, or take back a Ditto that has not released one yet.
+unsafe fn abandon(n: usize, x: &Lease, child: Option<*mut Boma>) {
+    if let Some(b) = child.or_else(|| obj(x.child)) {
+        StatusModule::change_status_request_from_script(b, *FIGHTER_STATUS_KIND_SUICIDE_BOMB, false);
+    } else if let Some(item) = obj(x.item).filter(|&i| StatusModule::status_kind(i) != *ITEM_STATUS_KIND_LOST) {
+        let manager = crate::boss_helpers::item_manager();
+        if !manager.is_null() {
+            ItemManager::remove_item_from_id(manager, (*item).battle_object_id);
+        }
+    }
+    crate::boss_log!("[PB][RosterSummon] abandon entry={n} child={:x}", x.child);
+    release(n);
+}
 unsafe fn obj(id: u32) -> Option<*mut Boma> {
     if id == INVALID || !bo::is_active(id) {
         return None;
@@ -83,40 +102,6 @@ unsafe fn obj(id: u32) -> Option<*mut Boma> {
     let p = bo::module_accessor(id);
     (!p.is_null()).then_some(p)
 }
-unsafe fn tint(b: *mut Boma, light: bool) {
-    let base = if light {
-        Vector4f {
-            x: 1.,
-            y: 0.74,
-            z: 0.29,
-            w: 0.55,
-        }
-    } else {
-        Vector4f {
-            x: 0.26,
-            y: 0.025,
-            z: 0.42,
-            w: 0.73,
-        }
-    };
-    let glow = if light {
-        Vector4f {
-            x: 1.,
-            y: 0.96,
-            z: 0.71,
-            w: 0.7,
-        }
-    } else {
-        Vector4f {
-            x: 0.64,
-            y: 0.04,
-            z: 0.82,
-            w: 0.70,
-        }
-    };
-    ColorBlendModule::set_main_color(b, &base, &glow, 0.38, 0.6, 0, true);
-}
-
 unsafe fn landing_point(host: *mut Boma, body: *mut Boma) -> Option<smash::phx::Vector3f> {
     use smash::phx::{Vector2f, Vector3f};
     let x = PostureModule::pos_x(body);
@@ -221,6 +206,7 @@ pub unsafe fn start(host: *mut Boma, body: *mut Boma, light: bool) {
         born: 0,
         ai: 0,
         light,
+        native: false,
     });
     ItemModule::throw_item(host, 0., 0., 0., slot, true, 0.);
 
@@ -304,22 +290,22 @@ unsafe fn lease_tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
     let Some(mut x) = LEASES.lock().get(n).copied().flatten() else {
         return false;
     };
-    let Some(item) = obj(x.item) else {
-        release(n);
-        return false;
-    };
+    // Once the puppet is out it is followed by itself: its Ditto may be gone.
+    let item = obj(x.item).filter(|&i| {
+        app::utility::get_kind(&mut *i) == *ITEM_KIND_METAMON
+            && StatusModule::status_kind(i) != *ITEM_STATUS_KIND_LOST
+    });
     if dead
         || body.is_null()
         || x.body != (*body).battle_object_id
         || x.host != (*host).battle_object_id
-        || app::utility::get_kind(&mut *item) != *ITEM_KIND_METAMON
-        || StatusModule::status_kind(item) == *ITEM_STATUS_KIND_LOST
+        || (item.is_none() && x.child == INVALID)
     {
-        release(n);
+        abandon(n, &x, None);
         return false;
     }
     x.ticks += 1;
-    let id = TeamModule::team_owner_id(item) as u32;
+    let id = item.map_or(x.child, |i| TeamModule::team_owner_id(i) as u32);
     let child = obj(id).filter(|&b| {
         id != x.host
             && app::utility::get_category(&mut *b) == *BATTLE_OBJECT_CATEGORY_FIGHTER
@@ -331,12 +317,12 @@ unsafe fn lease_tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
             let cm = crate::boss_helpers::fighter_manager();
             let cn = crate::boss_helpers::entry_id(b);
             if cm.is_null() || cn >= 8 {
-                release(n);
+                abandon(n, &x, child);
                 return false;
             }
             let e = FighterManager::get_fighter_entry(cm, FighterEntryID(cn as i32)) as *const u8;
             if e.is_null() {
-                release(n);
+                abandon(n, &x, child);
                 return false;
             }
             if !crate::boss_helpers::is_operation_cpu_entry(cm, n) {
@@ -346,13 +332,17 @@ unsafe fn lease_tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
                     x.ai = *(ctl.add(0x58) as *const usize);
                 }
                 if x.ai == 0 {
-                    release(n);
-                    return false;
+                    // The child can appear a frame or two before its AI does.
+                    if x.ticks > BIND_LIMIT {
+                        abandon(n, &x, child);
+                        return false;
+                    }
+                    LEASES.lock()[n] = Some(x);
+                    return true;
                 }
             }
             x.child = id;
             x.born = x.ticks;
-            tint(b, x.light);
             crate::mob_smash::configure_roster_puppet(body, cn as i32);
             WorkModule::set_int(b, PUPPET_LIFE as i32, *FIGHTER_INSTANCE_WORK_ID_INT_SUMMON_LIFE);
             crate::boss_log!(
@@ -361,34 +351,46 @@ unsafe fn lease_tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
                 x.ai != 0
             );
         } else if x.child != id {
-            release(n);
+            abandon(n, &x, None);
             return false;
         }
-    } else if x.child != INVALID || x.ticks > 300 {
-        release(n);
+    } else if x.child != INVALID {
+        release(n); // the puppet is gone: exploded or KO'd
+        return false;
+    } else if x.ticks > BIND_LIMIT {
+        abandon(n, &x, None);
         return false;
     }
     // The puppet arrives from the boss's light/dark, not from a visible Ditto.
-    VisibilityModule::set_whole(item, false);
+    if let Some(i) = item {
+        VisibilityModule::set_whole(i, false);
+    }
     if let Some(b) = child {
         // Ditto children never tick SUMMON_LIFE natively, so count it down here.
+        // A puppet of the boss's own type then warns and blows up by itself.
         let left = PUPPET_LIFE.saturating_sub(x.ticks - x.born);
         WorkModule::set_int(b, left as i32, *FIGHTER_INSTANCE_WORK_ID_INT_SUMMON_LIFE);
         if left == 0 && x.ticks - x.born == PUPPET_LIFE {
-            crate::boss_log!("[PB][RosterSummon] suicide_bomb entry={n} st={}", StatusModule::status_kind(b));
-            StatusModule::change_status_request_from_script(b, *FIGHTER_STATUS_KIND_SUICIDE_BOMB, false);
+            let st = StatusModule::status_kind(b);
+            crate::boss_log!("[PB][RosterSummon] suicide_bomb entry={n} st={st}");
+            // A puppet of the boss's own type may already be on its way off.
+            if st != *FIGHTER_STATUS_KIND_SUICIDE_BOMB {
+                StatusModule::change_status_request_from_script(b, *FIGHTER_STATUS_KIND_SUICIDE_BOMB, false);
+            }
         } else {
             WorkModule::set_int(b, left.min(READY_FRAMES) as i32, *FIGHTER_INSTANCE_WORK_ID_INT_SUICIDE_BOMB_READY_FRAME);
-            if left == READY_FRAMES {
-                // Same call the native countdown makes (13.0.5 trace): warning glow on the puppet.
+            if left == READY_FRAMES && !x.native {
+                // A plain Ditto copy gets the warning glow and sound made for it
+                // (the calls the native countdown makes, 13.0.5 trace).
                 let zero = smash::phx::Vector3f { x: 0., y: 0., z: 0. };
                 let h = EffectModule::req_follow(
                     b,
                     smash::phx::Hash40::new("sys_explosion_sign"),
-                    smash::phx::Hash40::new_raw(0xde223373b),
+                    smash::phx::Hash40::new("virtualcenter"),
                     &zero, &zero, 1.0, false, 0, 0, 0, 0, 0, false, false,
                 );
                 WorkModule::set_int(b, h as i32, *FIGHTER_INSTANCE_WORK_ID_INT_SUICIDE_BOMB_READY_EFFECT_HANDLE);
+                SoundModule::play_se(b, smash::phx::Hash40::new_raw(0x1d6a483045), true, false, false, false, app::enSEType(0));
             }
         }
     }
@@ -397,6 +399,21 @@ unsafe fn lease_tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
         HUMAN_ROUTES.fetch_or(1 << n, Ordering::Release);
     }
     true
+}
+/// Fighter-entry load requests carry the puppet type at +0x24: a Ditto copy is
+/// 1, Galeem's and Dharkon's own puppets 2 and 5. The type gives a puppet its
+/// light or dark look, so a boss's Ditto is loaded as the boss's own puppet.
+unsafe extern "C" fn load_type(ctx: &mut InlineCtx) {
+    let req = ctx.registers[1].x() as *mut u8;
+    // Return address of Ditto's own load call, relative to load_metamon_fighter (13.0.5).
+    let from = (ctx.registers[30].x() as usize).wrapping_sub(METAMON_LOAD.get().copied().unwrap_or(0));
+    if req.is_null() || *req.add(0x24) != 1 || from != 0x313ea4usize.wrapping_neg() {
+        return;
+    }
+    if let Some(x) = LEASES.lock().iter_mut().flatten().find(|x| x.child == INVALID) {
+        *req.add(0x24) = if x.light { 2 } else { 5 };
+        x.native = true;
+    }
 }
 unsafe extern "C" fn pick(ctx: &mut InlineCtx) {
     let item = ctx.registers[19].x() as *mut Boma;
@@ -420,14 +437,12 @@ unsafe fn route(ai: *mut usize) {
         .find(|x| x.ai == ai as usize)
         .copied();
     let Some(x) = lease else { return };
-    let (Some(host), Some(child), Some(item)) = (obj(x.host), obj(x.child), obj(x.item)) else {
+    // The AI was read from this child's own entry at bind; its Ditto may be gone since.
+    let (Some(host), Some(child)) = (obj(x.host), obj(x.child)) else {
         return;
     };
     if obj(x.body).is_none()
-        || app::utility::get_kind(&mut *item) != *ITEM_KIND_METAMON
-        || StatusModule::status_kind(item) == *ITEM_STATUS_KIND_LOST
         || app::utility::get_kind(&mut *child) != x.kind
-        || TeamModule::team_owner_id(item) as u32 != x.child
         || !WorkModule::is_flag(child, *FIGHTER_INSTANCE_WORK_ID_FLAG_METAMON)
     {
         return;
@@ -495,6 +510,12 @@ pub unsafe fn install() {
     }
     let _ = CPU_SITE.set(c);
     A64InlineHook((p + 0x27c) as _, pick as _);
+    // The native dark-puppet loader ends with `bl` to the entry loader (13.0.5).
+    let (summon, load) = (0x16530ec, 0x653240);
+    if base + summon + 4 < end && *((base + summon) as *const u32) == 0x97c00055 {
+        let _ = METAMON_LOAD.set(p);
+        A64InlineHook((base + load) as _, load_type as _);
+    }
     skyline::install_hook!(route);
     let _ = MODE_BYTE.set(mode_byte);
     println!("[PB][RosterSummon] regular Smash enabled (13.0.5)");

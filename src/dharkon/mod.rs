@@ -92,7 +92,7 @@ unsafe fn store_dharkon_runtime(slot: *mut BossCommonRuntime) {
 }
 
 pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> Option<f32> {
-    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DARZ, options.dharkon_hp())
+    crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_DARZ, crate::party::hp(entry, options.dharkon_hp()))
 }
 
 pub unsafe fn reset_match_state(entry_id: usize) {
@@ -1938,7 +1938,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                         if sv_information::is_ready_go() == true {
                             if FighterUtil::is_hp_mode(module_accessor) == false {
-                                let hp = CONFIG.options.dharkon_hp();
+                                let hp = crate::party::hp(ENTRY_ID, CONFIG.options.dharkon_hp());
                                 if JUMP_START && DamageModule::damage(module_accessor, 0) >= hp {
                                     if DEAD == false {
                                         CONTROLLABLE = false;
@@ -2221,7 +2221,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     }
                                 }
                             }
-                            let rage_hp = CONFIG.options.dharkon_rage_hp.unwrap_or(220.0);
+                            let rage_hp = crate::party::rage(ENTRY_ID, CONFIG.options.dharkon_rage_hp.unwrap_or(220.0), CONFIG.options.dharkon_hp());
                             if DamageModule::damage(module_accessor, 0) >= rage_hp && !DEAD {
                                 if IS_ANGRY[ENTRY_ID] == false {
                                     CONTROLLABLE = false;
@@ -3095,6 +3095,34 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             // println!("{}", StatusModule::status_kind(boss_boma));
+                            // Final Smash: a claimed Smash Ball turns B into a double Torrent.
+                            if crate::final_smash::tick(
+                                fighter,
+                                ENTRY_ID,
+                                module_accessor,
+                                boss_boma,
+                                CONTROLLABLE,
+                                !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) && !DEAD,
+                                &[*ITEM_DARZ_STATUS_KIND_TORRENT, *ITEM_DARZ_STATUS_KIND_TORRENT],
+                            ) {
+                                CONTROLLABLE = false;
+                                CONTROLLER_X = 0.0;
+                                CONTROLLER_Y = 0.0;
+                            }
+                            // Galeem + Dharkon team attacks (Jump, side taunt) with a partner on the team.
+                            if crate::light_dark::tick(
+                                ENTRY_ID,
+                                module_accessor,
+                                boss_boma,
+                                false,
+                                CONTROLLABLE,
+                                !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID),
+                                !DEAD,
+                            ) {
+                                CONTROLLABLE = false;
+                                CONTROLLER_X = 0.0;
+                                CONTROLLER_Y = 0.0;
+                            }
                             if CONTROLLABLE == true
                                 && boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
                                     == false
