@@ -147,7 +147,8 @@ const HAND_ENTRANCE_PHASE_IDLE: u8 = 0;
 const HAND_ENTRANCE_PHASE_REQUESTED: u8 = 1;
 const HAND_ENTRANCE_PHASE_ACTIVE: u8 = 2;
 static mut HAND_ENTRANCE_PHASE: u8 = HAND_ENTRANCE_PHASE_IDLE;
-const HAND_ENTRANCE_TIMEOUT: i32 = 180;
+// entry2 is 359 frames; at the cinematic entry's full speed a shorter timeout hands the CPU hand to its AI mid-entrance.
+const HAND_ENTRANCE_TIMEOUT: i32 = 400;
 const HAND_ENTRANCE_ANCHOR_FRAMES: i32 = 60;
 static mut FINDER_LAST_STATUS_SIGNATURE: u64 = u64::MAX;
 static mut FINDER_TRIGGER_LATCH: [bool; 8] = [false; 8];
@@ -2400,10 +2401,11 @@ unsafe fn begin_hand_entrance_authority(
         false,
         false,
     );
-    MotionModule::set_rate(master_boma, 1.5);
-    MotionModule::set_rate(crazy_boma, 1.5);
-    smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(master_boma, 1.5);
-    smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(crazy_boma, 1.5);
+    let rate = crate::boss_intro::entry_rate(1.5);
+    MotionModule::set_rate(master_boma, rate);
+    MotionModule::set_rate(crazy_boma, rate);
+    smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(master_boma, rate);
+    smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(crazy_boma, rate);
 
     // Entry2 may apply its authored translation when the status/motion is
     // accepted. Recheck the pair after that native setup, not only before it,
@@ -2483,6 +2485,16 @@ pub unsafe fn hand_entrance_step(lua_state: u64, host_boma: *mut BattleObjectMod
             master_status == *ITEM_MASTERHAND_STATUS_KIND_DEBUG_WAIT;
         HAND_ENTRANCE_CRAZY_STATUS_ACCEPTED |=
             crazy_status == *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT;
+        // The countdown is set up after this entrance starts, so its speed is re-read each frame.
+        if coordinator_tick {
+            let rate = crate::boss_intro::entry_rate(1.5);
+            for (boma, motion) in [(master_boma, master_motion), (crazy_boma, crazy_motion)] {
+                if motion == entry_motion {
+                    MotionModule::set_rate(boma, rate);
+                    smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(boma, rate);
+                }
+            }
+        }
         let entrance_was_active = HAND_ENTRANCE_PHASE == HAND_ENTRANCE_PHASE_ACTIVE;
         if HAND_ENTRANCE_MASTER_SEEN
             && HAND_ENTRANCE_CRAZY_SEEN
@@ -4082,10 +4094,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         let module_accessor =
                             smash::app::sv_system::battle_object_module_accessor(lua_state);
                         let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
-                        ENTRY_ID = WorkModule::get_int(
-                            module_accessor,
-                            *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                        ) as usize;
+                        ENTRY_ID = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = !hand_entrance_owns_entry(ENTRY_ID, false)
                             && boss_helpers::needs_hidden_host_entry_init(
                                 module_accessor,
@@ -4174,10 +4183,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             let module_accessor =
                                 smash::app::sv_system::battle_object_module_accessor(lua_state);
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
-                            ENTRY_ID = WorkModule::get_int(
-                                module_accessor,
-                                *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                            ) as usize;
+                            ENTRY_ID = boss_helpers::entry_id(module_accessor);
                             MASTER_STATE[ENTRY_ID].exists_public = true;
                             MASTER_STATE[ENTRY_ID].result_spawned = false;
                             CRAZY_STATE[ENTRY_ID_2].result_spawned = false;
@@ -4685,18 +4691,18 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if StatusModule::status_kind(boss_boma) == *ITEM_STATUS_KIND_ENTRY
                             && !CRAZY_EXISTS[ENTRY_ID_2]
                         {
-                            MotionModule::set_rate(boss_boma, 2.0);
+                            MotionModule::set_rate(boss_boma, crate::boss_intro::entry_rate(2.0));
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 2.0,
+                                boss_boma, crate::boss_intro::entry_rate(2.0),
                             );
                         }
                         if StatusModule::status_kind(boss_boma) == *ITEM_STATUS_KIND_ENTRY
                             && CRAZY_EXISTS[ENTRY_ID_2]
                         {
                             MASTER_STATE[ENTRY_ID].controllable = true;
-                            MotionModule::set_rate(boss_boma, 2.0);
+                            MotionModule::set_rate(boss_boma, crate::boss_intro::entry_rate(2.0));
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 2.0,
+                                boss_boma, crate::boss_intro::entry_rate(2.0),
                             );
                             MASTER_TEAM[ENTRY_ID] = TeamModule::team_no(module_accessor);
                             if MASTER_TEAM[ENTRY_ID] == CRAZY_TEAM[ENTRY_ID_2] {
@@ -4718,9 +4724,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             }
                         }
                         if MotionModule::motion_kind(boss_boma) == smash::hash40("entry2") {
-                            MotionModule::set_rate(boss_boma, 1.5);
+                            MotionModule::set_rate(boss_boma, crate::boss_intro::entry_rate(1.5));
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 1.5,
+                                boss_boma, crate::boss_intro::entry_rate(1.5),
                             );
                         }
                     }
@@ -8544,10 +8550,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                         let module_accessor =
                             smash::app::sv_system::battle_object_module_accessor(lua_state);
                         let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
-                        ENTRY_ID_2 = WorkModule::get_int(
-                            module_accessor,
-                            *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                        ) as usize;
+                        ENTRY_ID_2 = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = !hand_entrance_owns_entry(ENTRY_ID_2, true)
                             && boss_helpers::needs_hidden_host_entry_init(
                                 module_accessor,
@@ -8637,10 +8640,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             let module_accessor =
                                 smash::app::sv_system::battle_object_module_accessor(lua_state);
                             let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
-                            ENTRY_ID_2 = WorkModule::get_int(
-                                module_accessor,
-                                *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                            ) as usize;
+                            ENTRY_ID_2 = boss_helpers::entry_id(module_accessor);
                             CRAZY_STATE[ENTRY_ID_2].exists_public = true;
                             MASTER_STATE[ENTRY_ID].result_spawned = false;
                             CRAZY_STATE[ENTRY_ID_2].result_spawned = false;
@@ -9139,20 +9139,20 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                         if StatusModule::status_kind(boss_boma_2) == *ITEM_STATUS_KIND_ENTRY
                             && !MASTER_EXISTS[ENTRY_ID]
                         {
-                            MotionModule::set_rate(boss_boma_2, 2.0);
+                            MotionModule::set_rate(boss_boma_2, crate::boss_intro::entry_rate(2.0));
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
                                 boss_boma_2,
-                                2.0,
+                                crate::boss_intro::entry_rate(2.0),
                             );
                         }
                         if StatusModule::status_kind(boss_boma_2) == *ITEM_STATUS_KIND_ENTRY
                             && MASTER_EXISTS[ENTRY_ID]
                         {
                             CRAZY_STATE[ENTRY_ID_2].controllable = true;
-                            MotionModule::set_rate(boss_boma_2, 2.0);
+                            MotionModule::set_rate(boss_boma_2, crate::boss_intro::entry_rate(2.0));
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
                                 boss_boma_2,
-                                2.0,
+                                crate::boss_intro::entry_rate(2.0),
                             );
                             CRAZY_TEAM[ENTRY_ID_2] = TeamModule::team_no(module_accessor);
                             if MASTER_TEAM[ENTRY_ID] == CRAZY_TEAM[ENTRY_ID_2] {
@@ -9174,10 +9174,10 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             }
                         }
                         if MotionModule::motion_kind(boss_boma_2) == smash::hash40("entry2") {
-                            MotionModule::set_rate(boss_boma_2, 1.5);
+                            MotionModule::set_rate(boss_boma_2, crate::boss_intro::entry_rate(1.5));
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
                                 boss_boma_2,
-                                1.5,
+                                crate::boss_intro::entry_rate(1.5),
                             );
                         }
                     }

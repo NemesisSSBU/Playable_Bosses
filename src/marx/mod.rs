@@ -310,10 +310,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         let lua_state = fighter.lua_state_agent;
                         let module_accessor =
                             smash::app::sv_system::battle_object_module_accessor(lua_state);
-                        ENTRY_ID = WorkModule::get_int(
-                            module_accessor,
-                            *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                        ) as usize;
+                        ENTRY_ID = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = boss_helpers::needs_hidden_host_entry_init(
                             module_accessor,
                             &raw const BOSS_ID,
@@ -422,10 +419,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             let lua_state = fighter.lua_state_agent;
                             let module_accessor =
                                 smash::app::sv_system::battle_object_module_accessor(lua_state);
-                            ENTRY_ID = WorkModule::get_int(
-                                module_accessor,
-                                *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                            ) as usize;
+                            ENTRY_ID = boss_helpers::entry_id(module_accessor);
                             EXISTS_PUBLIC = true;
                             RESULT_SPAWNED = false;
                             let Some(boss_boma) = boss_helpers::acquire_boss_item(
@@ -650,9 +644,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             BOSS_ID[boss_helpers::entry_id(module_accessor)],
                         );
                         if StatusModule::status_kind(boss_boma) == *ITEM_STATUS_KIND_ENTRY {
-                            MotionModule::set_rate(boss_boma, 7.0);
+                            MotionModule::set_rate(boss_boma, crate::boss_intro::entry_rate(7.0));
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 7.0,
+                                boss_boma, crate::boss_intro::entry_rate(7.0),
                             );
                         }
                     }

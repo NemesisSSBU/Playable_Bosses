@@ -12,6 +12,8 @@ pub struct Options {
     pub boss_hp_bar: Option<bool>,
     #[serde(rename = "BOSS_STACKING")]
     pub boss_stacking: Option<bool>,
+    #[serde(rename = "CINEMATIC_BOSS_ENTRY")]
+    pub cinematic_boss_entry: Option<bool>,
     #[serde(rename = "PARTY_HP_SCALING")]
     pub party_hp_scaling: Option<bool>,
     #[serde(rename = "BOSS_FINAL_SMASH")]
@@ -255,6 +257,7 @@ mod tests {
         assert_eq!(shipped.options.boss_hp_hud, Some(true));
         assert_eq!(shipped.options.boss_hp_bar, Some(true));
         assert_eq!(shipped.options.boss_stacking, Some(true));
+        assert_eq!(shipped.options.cinematic_boss_entry, Some(false));
     }
 
     use super::*;

@@ -67,7 +67,9 @@ pub unsafe fn entry_id(module_accessor: *mut BattleObjectModuleAccessor) -> usiz
     if module_accessor.is_null() {
         return 0;
     }
-    WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID) as usize
+    // Every per-entry array has 8 slots and panics abort the game, so a bad id must not index past them.
+    WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID).clamp(0, 7)
+        as usize
 }
 
 #[inline(always)]
@@ -362,6 +364,29 @@ pub unsafe fn trace_boss_status(
     );
 }
 
+/// Each entry's last few boss items, newest first, with their kinds. Shared by every
+/// boss module so the host's KO credit can find the item that was actually hit.
+static mut ACQUIRED: [[(u32, i32); 4]; 8] = [[(0, 0); 4]; 8];
+
+fn push_newest(ring: [(u32, i32); 4], item: (u32, i32)) -> [(u32, i32); 4] {
+    let mut next = [item, (0, 0), (0, 0), (0, 0)];
+    for (slot, old) in next[1..]
+        .iter_mut()
+        .zip(ring.iter().filter(|old| old.0 != 0 && old.0 != item.0))
+    {
+        *slot = *old;
+    }
+    next
+}
+
+unsafe fn note_acquired(entry: usize, boss_boma: *mut BattleObjectModuleAccessor, id: u32) {
+    if id == 0 || boss_boma.is_null() {
+        return;
+    }
+    let ring = &mut (*(&raw mut ACQUIRED))[entry.min(7)];
+    *ring = push_newest(*ring, (id, smash::app::utility::get_kind(&mut *boss_boma)));
+}
+
 fn record_acquired_boss(
     tracked_id: &mut u32,
     held: Option<(i32, u32, *mut BattleObjectModuleAccessor)>,
@@ -484,6 +509,7 @@ pub unsafe fn acquire_boss_item_excluding(
     let acquired = record_acquired_boss(&mut (*slot_ids)[entry], held, excluded_item_id);
     if let Some(boss_boma) = acquired {
         ensure_boss_item_visible(boss_boma);
+        note_acquired(entry, boss_boma, (*slot_ids)[entry]);
     }
     if crate::debug::enabled() {
         crate::boss_log!(
@@ -527,6 +553,7 @@ pub unsafe fn acquire_boss_item(
     if let Some((_, boss_id, boss_boma)) = held_item_by_kind(module_accessor, &[item_kind]) {
         (*slot_ids)[entry] = boss_id;
         ensure_boss_item_visible(boss_boma);
+        note_acquired(entry, boss_boma, boss_id);
         crate::boss_log!(
             "[PB][BossItem] reuse entry={} requested_kind={} acquired_id=0x{:x}",
             entry,
@@ -550,6 +577,7 @@ pub unsafe fn acquire_boss_item(
     let acquired = record_acquired_boss(&mut (*slot_ids)[entry], held, 0);
     if let Some(boss_boma) = acquired {
         ensure_boss_item_visible(boss_boma);
+        note_acquired(entry, boss_boma, (*slot_ids)[entry]);
     }
     if crate::debug::enabled() {
         let fighter_status = StatusModule::status_kind(module_accessor);
@@ -1353,7 +1381,48 @@ pub unsafe fn intercept_kiila_darz_spawn_attack(
 extern "C" {
     #[link_name = "\u{1}_ZN3app10item_other6removeEPNS_26BattleObjectModuleAccessorE"]
     fn remove_owned_item(module_accessor: *mut BattleObjectModuleAccessor);
+    // 0x1651a20: the item's last damage record's attacker id, or 0x50000000 for none.
+    #[link_name = "\u{1}_ZN3app11wilycapsule22get_damage_attacker_idERNS_18ItemModuleAccessorE"]
+    fn item_damage_attacker_id(item: *mut BattleObjectModuleAccessor) -> u32;
 }
+
+/// The hidden host is killed by script and is never hit itself, so the game counted a
+/// boss's defeat as a self-destruct. Keep the boss item's last attacker on the host so
+/// whoever beat the boss gets the KO. Call before the boss modules' frame code.
+pub unsafe fn credit_boss_attacker(host: *mut BattleObjectModuleAccessor) {
+    if !is_hidden_host(host) {
+        return;
+    }
+    let entry = entry_id(host);
+    // Newest first; a hidden helper item is never hit, so it has no attacker.
+    for (id, kind) in (*(&raw const ACQUIRED))[entry] {
+        if id == 0 || !sv_battle_object::is_active(id) {
+            continue;
+        }
+        let item = sv_battle_object::module_accessor(id);
+        if item.is_null()
+            || smash::app::utility::get_category(&mut *item) != *BATTLE_OBJECT_CATEGORY_ITEM
+            || smash::app::utility::get_kind(&mut *item) != kind
+        {
+            continue;
+        }
+        let attacker = item_damage_attacker_id(item);
+        if attacker == (*host).battle_object_id || !sv_battle_object::is_active(attacker) {
+            continue;
+        }
+        DamageModule::set_attacker_info(host, attacker);
+        let last = &mut (*(&raw mut CREDITED_ATTACKER))[entry];
+        if *last != attacker {
+            *last = attacker;
+            crate::boss_log!(
+                "[PB][KoCredit] entry={entry} item={id:#x} kind={kind} attacker={attacker:#x}"
+            );
+        }
+        return;
+    }
+}
+
+static mut CREDITED_ATTACKER: [u32; 8] = [0; 8];
 
 #[inline(always)]
 pub unsafe fn clear_owned_boss_item_slot(
@@ -2026,6 +2095,20 @@ pub fn is_classic_staffroll_stage(stage_id: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn acquired_items_keep_the_newest_first_without_repeats() {
+        let ring = super::push_newest([(0, 0); 4], (1, 352));
+        let ring = super::push_newest(ring, (2, 361));
+        assert_eq!(ring, [(2, 361), (1, 352), (0, 0), (0, 0)]);
+        let ring = super::push_newest(ring, (1, 352));
+        assert_eq!(ring, [(1, 352), (2, 361), (0, 0), (0, 0)]);
+        let ring = [(5, 1), (4, 1), (3, 1), (2, 1)];
+        assert_eq!(
+            super::push_newest(ring, (6, 1)),
+            [(6, 1), (5, 1), (4, 1), (3, 1)]
+        );
+    }
+
     use super::{
         boss_mario_host_audio_decision, flying_boss_hover_band, flying_boss_safe_box,
         flying_boss_travel_box, generic_item_status_name, hidden_kiila_darz_cpu_is_quarantined,

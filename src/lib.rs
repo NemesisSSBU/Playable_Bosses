@@ -13,6 +13,7 @@ mod amiibo;
 mod amiibo_preview;
 mod boss_helpers;
 mod boss_bar;
+mod boss_intro;
 mod boss_hud;
 mod boss_runtime;
 mod boss_summon;
@@ -1658,6 +1659,7 @@ extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
             // instead of querying mutable CSS/menu state during teardown.
             result_camera::observe_battle_identity(module_accessor);
             selection::clear_boss_selection_suppression_if_ready_go(module_accessor);
+            boss_helpers::credit_boss_attacker(module_accessor);
             mastercrazy::master_frame(fighter);
             mastercrazy::crazy_frame(fighter);
             mastercrazy::hand_entrance_step(fighter.lua_state_agent, module_accessor);
@@ -4143,6 +4145,7 @@ pub fn main() {
     selection::install();
     boss_hud::install();
     boss_bar::install();
+    boss_intro::install();
     mob_smash::install();
     unsafe { roster_summon::install() };
     unsafe { training_menu::install() };

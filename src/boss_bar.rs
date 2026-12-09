@@ -467,6 +467,15 @@ unsafe extern "C" fn layout_show(ctx: &mut InlineCtx) {
     }
 }
 
+/// Makes the game build its boss manager in every battle, not only in boss battles.
+pub(crate) unsafe fn open_manager(text: usize) -> bool {
+    match rd::<u32>(text + MANAGER_GATE) {
+        NOP => true,
+        0x34006368 => skyline::patching::Patch::in_text(MANAGER_GATE).data(NOP).is_ok(),
+        _ => false,
+    }
+}
+
 pub(super) fn install() {
     if !CONFIG.options.boss_hp_bar.unwrap_or(true) {
         return;
@@ -491,8 +500,8 @@ pub(super) fn install() {
             println!("[PB][BossBar] native boss bar code differs; bar stays off");
             return;
         }
-        if let Err(err) = skyline::patching::Patch::in_text(MANAGER_GATE).data(NOP) {
-            println!("[PB][BossBar] could not open the boss manager: {err:?}");
+        if !open_manager(text) {
+            println!("[PB][BossBar] could not open the boss manager");
             return;
         }
         A64InlineHook((text + HUD_SETUP) as _, hud_setup as _);

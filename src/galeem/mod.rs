@@ -593,10 +593,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         let lua_state = fighter.lua_state_agent;
                         let module_accessor =
                             smash::app::sv_system::battle_object_module_accessor(lua_state);
-                        ENTRY_ID = WorkModule::get_int(
-                            module_accessor,
-                            *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                        ) as usize;
+                        ENTRY_ID = boss_helpers::entry_id(module_accessor);
                         let boss_active =
                             boss_helpers::is_tracked_boss_active(&raw const BOSS_ID, ENTRY_ID);
                         let stage_one_prepared =
@@ -870,10 +867,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             let lua_state = fighter.lua_state_agent;
                             let module_accessor =
                                 smash::app::sv_system::battle_object_module_accessor(lua_state);
-                            ENTRY_ID = WorkModule::get_int(
-                                module_accessor,
-                                *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                            ) as usize;
+                            ENTRY_ID = boss_helpers::entry_id(module_accessor);
                             ModelModule::set_scale(
                                 module_accessor,
                                 boss_helpers::HIDDEN_HOST_ENTRY_PREP_SCALE,
@@ -989,10 +983,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             let lua_state = fighter.lua_state_agent;
                             let module_accessor =
                                 smash::app::sv_system::battle_object_module_accessor(lua_state);
-                            ENTRY_ID = WorkModule::get_int(
-                                module_accessor,
-                                *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID,
-                            ) as usize;
+                            ENTRY_ID = boss_helpers::entry_id(module_accessor);
                             ItemModule::have_item(
                                 module_accessor,
                                 ItemKind(*ITEM_KIND_DRACULA2),
@@ -2206,7 +2197,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if CONTROLLER_X > 0.0 && CONTROLLER_X < 0.06 {
                                         CONTROLLER_X = 0.0;
                                     }
-                                    if CONTROLLER_X < 0.0 && CONTROLLER_X > 0.06 {
+                                    if CONTROLLER_X < 0.0 && CONTROLLER_X > -0.06 {
                                         CONTROLLER_X = 0.0;
                                     }
                                 }
@@ -2262,7 +2253,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if CONTROLLER_Y > 0.0 && CONTROLLER_Y < 0.06 {
                                         CONTROLLER_Y = 0.0;
                                     }
-                                    if CONTROLLER_Y < 0.0 && CONTROLLER_Y > 0.06 {
+                                    if CONTROLLER_Y < 0.0 && CONTROLLER_Y > -0.06 {
                                         CONTROLLER_Y = 0.0;
                                     }
                                 }
@@ -2460,7 +2451,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if CONTROLLER_X > 0.0 && CONTROLLER_X < 0.06 {
                                         CONTROLLER_X = 0.0;
                                     }
-                                    if CONTROLLER_X < 0.0 && CONTROLLER_X > 0.06 {
+                                    if CONTROLLER_X < 0.0 && CONTROLLER_X > -0.06 {
                                         CONTROLLER_X = 0.0;
                                     }
                                 }
@@ -2516,7 +2507,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if CONTROLLER_Y > 0.0 && CONTROLLER_Y < 0.06 {
                                         CONTROLLER_Y = 0.0;
                                     }
-                                    if CONTROLLER_Y < 0.0 && CONTROLLER_Y > 0.06 {
+                                    if CONTROLLER_Y < 0.0 && CONTROLLER_Y > -0.06 {
                                         CONTROLLER_Y = 0.0;
                                     }
                                 }
@@ -2631,7 +2622,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if CONTROLLER_X > 0.0 && CONTROLLER_X < 0.06 {
                                         CONTROLLER_X = 0.0;
                                     }
-                                    if CONTROLLER_X < 0.0 && CONTROLLER_X > 0.06 {
+                                    if CONTROLLER_X < 0.0 && CONTROLLER_X > -0.06 {
                                         CONTROLLER_X = 0.0;
                                     }
                                 }
@@ -2687,7 +2678,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if CONTROLLER_Y > 0.0 && CONTROLLER_Y < 0.06 {
                                         CONTROLLER_Y = 0.0;
                                     }
-                                    if CONTROLLER_Y < 0.0 && CONTROLLER_Y > 0.06 {
+                                    if CONTROLLER_Y < 0.0 && CONTROLLER_Y > -0.06 {
                                         CONTROLLER_Y = 0.0;
                                     }
                                 }
