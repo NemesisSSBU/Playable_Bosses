@@ -1,46 +1,66 @@
 [options]
-# true = bosses get up immediately after getting stunned
-# false = bosses play their full stun animation (default)
-FULL_STUN_DURATION = false
+# Competitive Playable Bosses settings.
+# The defaults give you the full boss experience. Change a value, save, and restart the game.
+# true = on, false = off
 
-# true = Giga Bowser has no knockback, only one(1) stock, limited HP (default is set at 600, you can change it below) (default)
-# false = Giga Bowser turns into his normal fighter version
-GIGA_BOWSER_NORMAL = true
+# ---------- Boss presentation ----------
 
-# true = World of Light Master Hand deals his normal hefty amounts of damage
-# false = nerfed damage for regular match balance (default)
-WOL_MASTER_HAND_NORMAL = false
+# Bosses show their remaining HP instead of a damage %.
+BOSS_HP_HUD = true
+# Classic Mode's boss HP bar across the top of the screen (up to two bars).
+# Not shown in Stamina mode or with 4 or more fighters.
+BOSS_HP_BAR = true
+# Bosses play their full entrance with the boss-battle camera before the fight,
+# like in Classic Mode and World of Light. false = a quick entrance and the normal Ready/GO.
+# Needs game version 13.0.5 (turns itself off on other versions).
+CINEMATIC_BOSS_ENTRY = true
 
-# true = detects the characters ui_chara name (default)
-# false = detects the character's name in game
-# typically you never need to touch this
-DETECT_CHARACTER_NAME = true
+# ---------- Boss rules ----------
 
-# true = you have your own CSS and to not load in any bosses on the CSS or impact the CSS in any way
-# false = allow the mod to modify the CSS (default)
-CUSTOM_CSS = false
-
-# false = traditional individual boss CSS entries (default)
-# true = one BOSSES slot using the existing Master Hand carrier
-# If true: Galleom: choose variant 4 (Ganon) and hold Shield through match load. (L/R)
-# If true: WOL Master Hand: choose variant 1 (Master Hand) and hold Shield through match load. (L/R)
-CONDENSE_BOSSES_INTO_SINGLE_SLOT = false
-
-# true = bosses can respawn (if they have stocks)
-# false = bosses cannot respawn (default)
+# Several players can pick the same boss (up to 8 copies).
+BOSS_STACKING = true
+# A boss gets +50% HP for each extra opponent (1 vs 3 = double HP, 999 at most).
+# Not used in Stamina mode or Mob Smash.
+PARTY_HP_SCALING = true
+# A player boss that breaks a Smash Ball glows gold; press B for its Final Smash.
+BOSS_FINAL_SMASH = true
+# Bosses come back when they have stocks left. false = every boss has one life.
+# Training always brings bosses back.
 BOSS_RESPAWN = false
-
-# This value is a float and goes from 0.0 - 10.0
-# this is similar to the intensity of bosses within Classic Mode
+# Stunned bosses stay stunned for the whole stun animation. false = they get up right away.
+FULL_STUN_DURATION = false
+# false = Giga Bowser is a boss: no knockback, one life, the HP below.
+# true = Giga Bowser plays like a normal fighter (knockback and stocks).
+GIGA_BOWSER_NORMAL = false
+# World of Light Master Hand deals his full World of Light damage. false = reduced damage.
+WOL_MASTER_HAND_NORMAL = true
+# Strength of player-controlled bosses, 0.0 to 10.0 (like Classic Mode intensity).
+# CPU bosses use the CPU level picked on the character select screen.
 BOSS_DIFFICULTY = 10.0
 
-# Developer use or extreme bug reporting (not needed for normal reports or normal players)
-# true = developer logs shown
-# false = developer logs not shown (default)
-DEBUG_BOSS_LOGS = false
+# ---------- Boss HP ----------
 
-# true = Boss will appear on CSS (default)
-# false = Boss will not appear on CSS
+MASTER_HAND_HP = 400.0
+CRAZY_HAND_HP = 400.0
+DHARKON_HP = 400.0
+GALEEM_HP = 400.0
+MARX_HP = 400.0
+GIGA_BOWSER_HP = 600.0
+GANON_HP = 600.0
+# Dracula has two phases, each with its own HP.
+DRACULA_PHASE_1_HP = 160.0
+DRACULA_PHASE_2_HP = 500.0
+RATHALOS_HP = 600.0
+GALLEOM_HP = 700.0
+WOL_MASTER_HAND_HP = 400.0
+# Damage a boss takes before it becomes enraged.
+DHARKON_RAGE_HP = 220.0
+GALEEM_RAGE_HP = 220.0
+GALLEOM_RAGE_HP = 385.0
+
+# ---------- Character select screen ----------
+
+# Show the boss on the character select screen.
 MASTER_HAND_CSS = true
 CRAZY_HAND_CSS = true
 DHARKON_CSS = true
@@ -52,9 +72,14 @@ DRACULA_CSS = true
 RATHALOS_CSS = true
 GALLEOM_CSS = true
 WOL_MASTER_HAND_CSS = true
+# true = all bosses share one BOSSES slot (the color picks the boss).
+# On that slot, hold Shield (L/R) while the match loads for WOL Master Hand
+# (Master Hand's color) or Galleom (Ganon's color).
+CONDENSE_BOSSES_INTO_SINGLE_SLOT = false
 
-# true = Boss Stages Selectable (default)
-# false = Boss Stage no longer appears on SSC
+# ---------- Stage select screen ----------
+
+# Show the boss stage on the stage select screen.
 MARX_STAGE = true
 GANON_STAGE = true
 DRACULA_STAGE = true
@@ -63,19 +88,11 @@ RATHALOS_STAGE = true
 FINAL2_STAGE = true
 FINAL3_STAGE = true
 
-# Boss HP
-MASTER_HAND_HP = 400.0
-CRAZY_HAND_HP = 400.0
-DHARKON_HP = 400.0
-GALEEM_HP = 400.0
-MARX_HP = 400.0
-GIGA_BOWSER_HP = 600.0
-GANON_HP = 600.0
-DRACULA_PHASE_1_HP = 160.0
-DRACULA_PHASE_2_HP = 500.0
-RATHALOS_HP = 600.0
-GALLEOM_HP = 700.0
-WOL_MASTER_HAND_HP = 400.0
-DHARKON_RAGE_HP = 220.0
-GALEEM_RAGE_HP = 220.0
-GALLEOM_RAGE_HP = 385.0
+# ---------- Advanced (leave these alone) ----------
+
+# Find the picked boss by its internal name. false = by its displayed name.
+DETECT_CHARACTER_NAME = true
+# true = another CSS mod adds the boss entries, so this mod skips its own.
+CUSTOM_CSS = false
+# Developer logs for bug reports.
+DEBUG_BOSS_LOGS = false

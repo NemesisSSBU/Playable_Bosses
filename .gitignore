@@ -2,3 +2,7 @@
 **/*.py
 **/*.pyc
 Cargo.lock
+.DS_Store
+.idea/
+.vs/
+.vscode/

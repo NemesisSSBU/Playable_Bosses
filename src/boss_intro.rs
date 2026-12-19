@@ -429,7 +429,7 @@ unsafe fn seq_update(this: usize) {
 }
 
 pub(super) fn install() {
-    if !CONFIG.options.cinematic_boss_entry.unwrap_or(false) {
+    if !CONFIG.options.cinematic_boss_entry.unwrap_or(true) {
         return;
     }
     if *crate::selection::TITLE_VERSION != (13, 0, 5) {

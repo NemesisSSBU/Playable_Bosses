@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Boss names the mod adds to ui/message/msg_name.msbt. ARCropolis merges them into whatever
+  msg_name the game loads, in every language and on top of other mods' msg_name files, so a
+  conflicting full msg_name.msbt can no longer leave these labels missing.
+  Entries with base64="true" hold raw UTF-16LE text because they carry control tags.
+-->
+<xmsbt>
+  <entry label="nam_chr0_00_crazyhand"><text>Crazy Hand</text></entry>
+  <entry label="nam_chr0_00_darz"><text>Dharkon</text></entry>
+  <entry label="nam_chr0_00_dracula"><text>Dracula</text></entry>
+  <entry label="nam_chr0_00_galleom"><text>Galleom</text></entry>
+  <entry label="nam_chr0_00_kiila"><text>Galeem</text></entry>
+  <entry label="nam_chr0_00_kiila_darz"><text>Galeem &amp; Dharkon</text></entry>
+  <entry label="nam_chr0_00_koopag"><text>Giga Bowser</text></entry>
+  <entry label="nam_chr0_00_lioleus"><text>Rathalos</text></entry>
+  <entry label="nam_chr0_00_lioleusboss"><text>Rathalos</text></entry>
+  <entry label="nam_chr0_00_marx"><text>Marx</text></entry>
+  <entry label="nam_chr0_00_marx2"><text>Marx</text></entry>
+  <entry label="nam_chr0_00_masterhand"><text>Master Hand</text></entry>
+  <entry label="nam_chr0_00_mewtwo_masterhand"><text>WOL Master Hand</text></entry>
+  <entry label="nam_chr0_03_masterhand"><text>Galeem</text></entry>
+  <entry label="nam_chr0_04_masterhand"><text>Ganon</text></entry>
+  <entry label="nam_chr0_06_masterhand"><text>Dracula</text></entry>
+  <entry label="nam_chr1_00_marx2"><text>Marx</text></entry>
+  <entry label="nam_chr1_00_mewtwo_masterhand"><text>WOL Master Hand</text></entry>
+  <entry label="nam_chr1_01_masterhand"><text>Crazy Hand</text></entry>
+  <entry label="nam_chr1_02_masterhand"><text>Dharkon</text></entry>
+  <entry label="nam_chr1_03_masterhand"><text>Galeem</text></entry>
+  <entry label="nam_chr1_04_masterhand"><text>Ganon</text></entry>
+  <entry label="nam_chr1_05_masterhand"><text>Rathalos</text></entry>
+  <entry label="nam_chr1_06_masterhand"><text>Dracula</text></entry>
+  <entry label="nam_chr1_07_masterhand"><text>Marx</text></entry>
+  <entry label="nam_chr2_00_kiila_darz"><text>GALEEM &amp; DHARKON</text></entry>
+  <entry label="nam_chr2_00_marx2"><text>MARX</text></entry>
+  <entry label="nam_chr2_00_mewtwo_masterhand"><text>WOL MASTER HAND</text></entry>
+  <entry label="nam_chr2_01_masterhand"><text>CRAZY HAND</text></entry>
+  <entry label="nam_chr2_02_masterhand"><text>DHARKON</text></entry>
+  <entry label="nam_chr2_03_masterhand"><text>GALEEM</text></entry>
+  <entry label="nam_chr2_04_masterhand"><text>GANON</text></entry>
+  <entry label="nam_chr2_05_masterhand"><text>RATHALOS</text></entry>
+  <entry label="nam_chr2_06_masterhand"><text>DRACULA</text></entry>
+  <entry label="nam_chr2_07_masterhand"><text>MARX</text></entry>
+  <entry label="nam_chr3_00_crazyhand"><text>CRAZY HAND</text></entry>
+  <entry label="nam_chr3_00_darz"><text>DHARKON</text></entry>
+  <entry label="nam_chr3_00_dracula"><text>DRACULA</text></entry>
+  <entry label="nam_chr3_00_galleom"><text>GALLEOM</text></entry>
+  <entry label="nam_chr3_00_ganonboss"><text>GANON</text></entry>
+  <entry label="nam_chr3_00_kiila"><text>GALEEM</text></entry>
+  <entry label="nam_chr3_00_kiila_darz"><text>GALEEM &amp; DHARKON</text></entry>
+  <entry label="nam_chr3_00_koopag"><text>GIGA BOWSER</text></entry>
+  <entry label="nam_chr3_00_lioleus"><text>RATHALOS</text></entry>
+  <entry label="nam_chr3_00_lioleusboss"><text>RATHALOS</text></entry>
+  <entry label="nam_chr3_00_marx"><text>MARX</text></entry>
+  <entry label="nam_chr3_00_marx2"><text>MARX</text></entry>
+  <entry label="nam_chr3_00_masterhand"><text>MASTER HAND</text></entry>
+  <entry label="nam_chr3_00_mewtwo_masterhand"><text>WOL MASTER HAND</text></entry>
+  <entry label="nam_chr3_01_masterhand"><text>CRAZY HAND</text></entry>
+  <entry label="nam_chr3_02_masterhand"><text>DHARKON</text></entry>
+  <entry label="nam_chr3_03_masterhand"><text>GALEEM</text></entry>
+  <entry label="nam_chr3_04_masterhand"><text>GANON</text></entry>
+  <entry label="nam_chr3_05_masterhand"><text>RATHALOS</text></entry>
+  <entry label="nam_chr3_06_masterhand"><text>DRACULA</text></entry>
+  <entry label="nam_chr3_07_masterhand"><text>MARX</text></entry>
+  <entry label="nam_chr_no_00_crazyhand"><text>84</text></entry>
+  <entry label="nam_chr_no_00_darz"><text>85</text></entry>
+  <entry label="nam_chr_no_00_dracula"><text>89</text></entry>
+  <entry label="nam_chr_no_00_galleom"><text>90</text></entry>
+  <entry label="nam_chr_no_00_ganonboss"><text>88</text></entry>
+  <entry label="nam_chr_no_00_kiila"><text>86</text></entry>
+  <entry label="nam_chr_no_00_koopag" base64="true"><text>MQA1AA4AAAACAAIAPAC1Aw4AAAACAAIAZAAAAA==</text></entry>
+  <entry label="nam_chr_no_00_lioleus"><text>91</text></entry>
+  <entry label="nam_chr_no_00_marx"><text>87</text></entry>
+  <entry label="nam_chr_no_00_masterhand"><text>83</text></entry>
+  <entry label="nam_chr_no_00_mewtwo_masterhand"><text>92</text></entry>
+  <entry label="nam_final_arts_crazyhand"><text>Finder</text></entry>
+  <entry label="nam_final_arts_darz"><text>World of Darkness</text></entry>
+  <entry label="nam_final_arts_dracula"><text>Crimson Night</text></entry>
+  <entry label="nam_final_arts_galleom"><text>Full Assault</text></entry>
+  <entry label="nam_final_arts_ganonboss"><text>Demon King's Fury</text></entry>
+  <entry label="nam_final_arts_help_crazyhand" base64="true"><text>QwBhAGwAbAAgAE0AYQBzAHQAZQByACAASABhAG4AZAAgAGkAbgAgAGEAbgBkACAAYwBhAHQAYwBoACAAeQBvAHUAcgAKAGYAbwBlAHMAIABiAGUAdAB3AGUAZQBuACAAYgBvAHQAaAAgAGgAYQBuAGQAcwAuACAAVwBpAHQAaABvAHUAdAAKAE0AYQBzAHQAZQByACAASABhAG4AZAAsACAAZAByAG8AcAAgAEIAbwBtAGIAcwAsACAAYQAgAEcAcgBhAHYAaQB0AHkACgBCAGEAbABsACAAYQBuAGQAIABhACAARgBpAG4AZwBlAHIAIABMAGEAcwBlAHIAIABpAG4AIABhACAAcgBvAHcALgAKAFkAbwB1ACAAYwBhAG4AJwB0ACAAYgBlACAAaAB1AHIAdAAgAGQAdQByAGkAbgBnACAAdABoAGUAIABhAHQAdABhAGMAawAKAGEAbgBkACAAeQBvAHUAcgAgAGEAdAB0AGEAYwBrAHMAIABoAGkAdAAgAGgAYQByAGQAZQByAC4AAAA=</text></entry>
+  <entry label="nam_final_arts_help_darz" base64="true"><text>TwBwAGUAbgAgAHkAbwB1AHIAIABjAG8AcgBlACAAYQBuAGQAIABmAGwAbwBvAGQAIAB0AGgAZQAgAHMAdABhAGcAZQAKAHcAaQB0AGgAIAB0AHcAbwAgAEQAYQByAGsAIABUAG8AcgByAGUAbgB0AHMALgAKAFkAbwB1ACAAYwBhAG4AJwB0ACAAYgBlACAAaAB1AHIAdAAgAGQAdQByAGkAbgBnACAAdABoAGUAIABhAHQAdABhAGMAawAKAGEAbgBkACAAeQBvAHUAcgAgAGEAdAB0AGEAYwBrAHMAIABoAGkAdAAgAGgAYQByAGQAZQByAC4AAAA=</text></entry>
+  <entry label="nam_final_arts_help_dracula" base64="true"><text>UgBhAGkAcwBlACAARgBpAHIAZQAgAFAAaQBsAGwAYQByAHMALAAgAGYAbABpAG4AZwAgAFQAaAByAGUAZQAtAFcAYQB5AAoARgBpAHIAZQBiAGEAbABsAHMALAAgAHQAaABlAG4AIAByAGEAaQBzAGUAIABGAGkAcgBlACAAUABpAGwAbABhAHIAcwAKAGEAZwBhAGkAbgAuACAASQBuACAAaABpAHMAIABzAGUAYwBvAG4AZAAgAGYAbwByAG0AOgAgAFMAaABvAGMAawAKAFcAYQB2AGUALAAgAEgAbwBtAGkAbgBnACAAUwBoAG8AdAAgAGEAbgBkACAAUwBxAHUAYQBzAGgALgAKAFkAbwB1ACAAYwBhAG4AJwB0ACAAYgBlACAAaAB1AHIAdAAgAGQAdQByAGkAbgBnACAAdABoAGUAIABhAHQAdABhAGMAawAKAGEAbgBkACAAeQBvAHUAcgAgAGEAdAB0AGEAYwBrAHMAIABoAGkAdAAgAGgAYQByAGQAZQByAC4AAAA=</text></entry>
+  <entry label="nam_final_arts_help_galleom" base64="true"><text>RgBpAHIAZQAgAE0AaQBzAHMAaQBsAGUAcwAsACAAdABoAGUAbgAgAHMAbABhAG0AIABkAG8AdwBuACAAYQAKAEQAbwB1AGIAbABlACAAQQByAG0AIABQAHIAZQBzAHMAIABhAG4AZAAgAHMAcABpAG4AIABpAG4AdABvACAAYQAKAEQAbwB1AGIAbABlACAATABhAHIAaQBhAHQALgAKAFkAbwB1ACAAYwBhAG4AJwB0ACAAYgBlACAAaAB1AHIAdAAgAGQAdQByAGkAbgBnACAAdABoAGUAIABhAHQAdABhAGMAawAKAGEAbgBkACAAeQBvAHUAcgAgAGEAdAB0AGEAYwBrAHMAIABoAGkAdAAgAGgAYQByAGQAZQByAC4AAAA=</text></entry>
+  <entry label="nam_final_arts_help_ganonboss" base64="true"><text>QgByAGkAbgBnACAAZABvAHcAbgAgAGEAIABUAGgAdQBuAGQAZQByACAAUwBsAGEAcwBoACwAIABhACAAUwBwAGkAbgAKAFMAbABhAHMAaAAgAGEAbgBkACAAYQBuAG8AdABoAGUAcgAgAFQAaAB1AG4AZABlAHIAIABTAGwAYQBzAGgALgAKAFkAbwB1ACAAYwBhAG4AJwB0ACAAYgBlACAAaAB1AHIAdAAgAGQAdQByAGkAbgBnACAAdABoAGUAIABhAHQAdABhAGMAawAKAGEAbgBkACAAeQBvAHUAcgAgAGEAdAB0AGEAYwBrAHMAIABoAGkAdAAgAGgAYQByAGQAZQByAC4AAAA=</text></entry>
+  <entry label="nam_final_arts_help_kiila" base64="true"><text>UwBwAHIAZQBhAGQAIAB5AG8AdQByACAAdwBpAG4AZwBzACAAYQBuAGQAIABmAGwAbwBvAGQAIAB0AGgAZQAKAHMAdABhAGcAZQAgAHcAaQB0AGgAIAB0AHcAbwAgAEwAaQBnAGgAdAAgAFQAbwByAHIAZQBuAHQAcwAuAAoAWQBvAHUAIABjAGEAbgAnAHQAIABiAGUAIABoAHUAcgB0ACAAZAB1AHIAaQBuAGcAIAB0AGgAZQAgAGEAdAB0AGEAYwBrAAoAYQBuAGQAIAB5AG8AdQByACAAYQB0AHQAYQBjAGsAcwAgAGgAaQB0ACAAaABhAHIAZABlAHIALgAAAA==</text></entry>
+  <entry label="nam_final_arts_help_koopag" base64="true"><text>WQBvAHUAIABoAG8AbABkACAAdABoAGUAIABzAG0AYQBzAGgAIABiAGEAbABsACAAcABvAHcAZQByAAoAYgB1AHQAIABjAGEAbgBuAG8AdAAgAHUAbgBsAGUAYQBzAGgAIABhAG4AeQB0AGgAaQBuAGcALgAAAA==</text></entry>
+  <entry label="nam_final_arts_help_lioleus" base64="true"><text>QgBsAGEAcwB0ACAAYQAgAEMAaABhAHIAZwBlAGQAIABGAGkAcgBlAGIAYQBsAGwALAAgAHQAaABlAG4AIABzAHAAaQB0AAoAdAB3AG8AIABUAHIAaQBwAGwAZQAgAEYAaQByAGUAYgBhAGwAbABzAC4ACgBZAG8AdQAgAGMAYQBuACcAdAAgAGIAZQAgAGgAdQByAHQAIABkAHUAcgBpAG4AZwAgAHQAaABlACAAYQB0AHQAYQBjAGsACgBhAG4AZAAgAHkAbwB1AHIAIABhAHQAdABhAGMAawBzACAAaABpAHQAIABoAGEAcgBkAGUAcgAuAAAA</text></entry>
+  <entry label="nam_final_arts_help_marx" base64="true"><text>UwBwAGwAaQB0ACAAaQBuACAAdAB3AG8AIABhAG4AZAAgAG8AcABlAG4AIABhACAAQgBsAGEAYwBrACAASABvAGwAZQAKAGIAZQB0AHcAZQBlAG4AIAB5AG8AdQByACAAaABhAGwAdgBlAHMALAAgAHQAdwBpAGMAZQAgAGkAbgAgAGEAIAByAG8AdwAuAAoAWQBvAHUAIABjAGEAbgAnAHQAIABiAGUAIABoAHUAcgB0ACAAZAB1AHIAaQBuAGcAIAB0AGgAZQAgAGEAdAB0AGEAYwBrAAoAYQBuAGQAIAB5AG8AdQByACAAYQB0AHQAYQBjAGsAcwAgAGgAaQB0ACAAaABhAHIAZABlAHIALgAAAA==</text></entry>
+  <entry label="nam_final_arts_help_masterhand" base64="true"><text>QwBhAGwAbAAgAEMAcgBhAHoAeQAgAEgAYQBuAGQAIABpAG4AIABhAG4AZAAgAGMAYQB0AGMAaAAgAHkAbwB1AHIACgBmAG8AZQBzACAAYgBlAHQAdwBlAGUAbgAgAGIAbwB0AGgAIABoAGEAbgBkAHMALgAgAFcAaQB0AGgAbwB1AHQACgBDAHIAYQB6AHkAIABIAGEAbgBkACwAIABmAGkAcgBlACAAYQBuACAASQByAG8AbgAgAEIAYQBsAGwALAAgAGEACgBDAGgAYQBrAHIAYQBtACAAYQBuAGQAIABhACAARgBpAG4AZwBlAHIAIABMAGEAcwBlAHIALgAKAFkAbwB1ACAAYwBhAG4AJwB0ACAAYgBlACAAaAB1AHIAdAAgAGQAdQByAGkAbgBnACAAdABoAGUAIABhAHQAdABhAGMAawAKAGEAbgBkACAAeQBvAHUAcgAgAGEAdAB0AGEAYwBrAHMAIABoAGkAdAAgAGgAYQByAGQAZQByAC4AAAA=</text></entry>
+  <entry label="nam_final_arts_help_mewtwo_masterhand" base64="true"><text>RgBpAHIAZQAgAGEAbgAgAEkAcgBvAG4AIABCAGEAbABsACwAIABhACAAQwBoAGEAawByAGEAbQAgAGEAbgBkACAAYQAKAEYAaQBuAGcAZQByACAATABhAHMAZQByACAAaQBuACAAYQAgAHIAbwB3AC4ACgBZAG8AdQAgAGMAYQBuACcAdAAgAGIAZQAgAGgAdQByAHQAIABkAHUAcgBpAG4AZwAgAHQAaABlACAAYQB0AHQAYQBjAGsACgBhAG4AZAAgAHkAbwB1AHIAIABhAHQAdABhAGMAawBzACAAaABpAHQAIABoAGEAcgBkAGUAcgAuAAAA</text></entry>
+  <entry label="nam_final_arts_kiila"><text>World of Light</text></entry>
+  <entry label="nam_final_arts_lioleus"><text>Skyfire Barrage</text></entry>
+  <entry label="nam_final_arts_marx"><text>Black Hole Burst</text></entry>
+  <entry label="nam_final_arts_masterhand"><text>Finder</text></entry>
+  <entry label="nam_final_arts_mewtwo_masterhand"><text>Master Barrage</text></entry>
+  <entry label="nam_special_lower_00_crazyhand"><text>Finger Laser</text></entry>
+  <entry label="nam_special_lower_00_darz"><text>Pierce</text></entry>
+  <entry label="nam_special_lower_00_dracula"><text>Rush</text></entry>
+  <entry label="nam_special_lower_00_galleom"><text>Grab</text></entry>
+  <entry label="nam_special_lower_00_ganonboss"><text>Spin Slash</text></entry>
+  <entry label="nam_special_lower_00_kiila"><text>Chasing Spears</text></entry>
+  <entry label="nam_special_lower_00_koopag"><text>Giga Bowser Bomb</text></entry>
+  <entry label="nam_special_lower_00_lioleus"><text>Howl</text></entry>
+  <entry label="nam_special_lower_00_marx"><text>Capillary</text></entry>
+  <entry label="nam_special_lower_00_masterhand"><text>Finger Laser</text></entry>
+  <entry label="nam_special_lower_00_mewtwo_masterhand"><text>Finger Laser</text></entry>
+  <entry label="nam_special_lower_help_00_crazyhand" base64="true"><text>RgBpAHIAZQAgAGwAYQBzAGUAcgBzACAAZgByAG8AbQAgAHkAbwB1AHIAIABmAGkAbgBnAGUAcgB0AGkAcABzAAoAdABoAGEAdAAgAHIAYQBpAG4AIABkAG8AdwBuACAAbwBuACAAdABoAGUAIABzAHQAYQBnAGUALgAAAA==</text></entry>
+  <entry label="nam_special_lower_help_00_darz" base64="true"><text>UwB0AHIAaQBrAGUAIAB3AGkAdABoACAAcABpAGUAcgBjAGkAbgBnACAAdABlAG4AZAByAGkAbABzACAAbwBmAAoAZABhAHIAawBuAGUAcwBzAC4AIABBAGkAbQAgAHQAaABlAG0AIAB3AGkAdABoACAAdABoAGUAIABzAHQAaQBjAGsALgAAAA==</text></entry>
+  <entry label="nam_special_lower_help_00_dracula" base64="true"><text>QgB1AHIAcwB0ACAAaQBuAHQAbwAgAGIAYQB0AHMAIABhAG4AZAAgAHIAdQBzAGgAIAB0AG8AdwBhAHIAZAAgAHQAaABlAAoAcwBpAGQAZQAgAHkAbwB1ACAAaABvAGwAZAAuACAASQBuACAAaABpAHMAIABzAGUAYwBvAG4AZAAgAGYAbwByAG0AOgAKAFMAdABlAHAAIABTAHQAcgBpAGsAZQAuAAAA</text></entry>
+  <entry label="nam_special_lower_help_00_galleom" base64="true"><text>UgBlAGEAYwBoACAAbwB1AHQAIABhAG4AZAAgAGcAcgBhAGIAIAB0AGgAZQAgAG8AcABwAG8AbgBlAG4AdAAKAGkAbgAgAGYAcgBvAG4AdAAgAG8AZgAgAHkAbwB1AC4AAAA=</text></entry>
+  <entry label="nam_special_lower_help_00_ganonboss" base64="true"><text>UwBwAGkAbgAgAHcAaQB0AGgAIAB5AG8AdQByACAAcwB3AG8AcgBkAHMAIABvAHUAdAAgAGEAbgBkAAoAcwBsAGEAcwBoACAAZQB2AGUAcgB5AHQAaABpAG4AZwAgAGEAcgBvAHUAbgBkACAAeQBvAHUALgAAAA==</text></entry>
+  <entry label="nam_special_lower_help_00_kiila" base64="true"><text>TABhAHUAbgBjAGgAIABzAHAAZQBhAHIAcwAgAG8AZgAgAGwAaQBnAGgAdAAgAHQAaABhAHQAIABjAGgAYQBzAGUACgBkAG8AdwBuACAAeQBvAHUAcgAgAG8AcABwAG8AbgBlAG4AdABzAC4AAAA=</text></entry>
+  <entry label="nam_special_lower_help_00_koopag" base64="true"><text>QgB1AHQAdAAtAHMAdABvAG0AcABzACAAZQBuAGUAbQBpAGUAcwAuACAATwBuAAoAdABoAGUAIABnAHIAbwB1AG4AZAAsACAAaABlACAAYwBhAG4AIABsAGkAZgB0AAoAbwBwAHAAbwBuAGUAbgB0AHMAIAB3AGkAdABoACAAaABpAHMAIABoAG8AcgBuAHMALgAAAA==</text></entry>
+  <entry label="nam_special_lower_help_00_lioleus" base64="true"><text>UgBvAGEAcgAgAGEAdAAgAHQAaABlACAAdABvAHAAIABvAGYAIAB5AG8AdQByACAAbAB1AG4AZwBzACAAYQBuAGQACgBzAHQAdQBuACAAZgBvAGUAcwAgAGkAbgAgAGYAcgBvAG4AdAAgAG8AZgAgAHkAbwB1AC4AIABJAG4AIAB0AGgAZQAKAGEAaQByACwAIABHAGwAaQBkAGUAIABpAG4AcwB0AGUAYQBkAC4AAAA=</text></entry>
+  <entry label="nam_special_lower_help_00_marx" base64="true"><text>UwBwAHIAZQBhAGQAIABvAHUAdAAgAGkAbgB0AG8AIABnAGwAbwB3AGkAbgBnACAAdgBlAGkAbgBzAAoAYQBuAGQAIABzAHQAcgBpAGsAZQAgAGUAdgBlAHIAeQB0AGgAaQBuAGcAIAB0AGgAZQB5ACAAcgBlAGEAYwBoAC4AAAA=</text></entry>
+  <entry label="nam_special_lower_help_00_masterhand" base64="true"><text>RgBpAHIAZQAgAGwAYQBzAGUAcgBzACAAZgByAG8AbQAgAHkAbwB1AHIAIABmAGkAbgBnAGUAcgB0AGkAcABzAAoAdABoAGEAdAAgAHIAYQBpAG4AIABkAG8AdwBuACAAbwBuACAAdABoAGUAIABzAHQAYQBnAGUALgAAAA==</text></entry>
+  <entry label="nam_special_lower_help_00_mewtwo_masterhand" base64="true"><text>RgBpAHIAZQAgAGwAYQBzAGUAcgBzACAAZgByAG8AbQAgAHkAbwB1AHIAIABmAGkAbgBnAGUAcgB0AGkAcABzAAoAdABoAGEAdAAgAHIAYQBpAG4AIABkAG8AdwBuACAAbwBuACAAdABoAGUAIABzAHQAYQBnAGUALgAAAA==</text></entry>
+  <entry label="nam_special_normal_00_crazyhand"><text>Bombs</text></entry>
+  <entry label="nam_special_normal_00_darz"><text>Cross Bombs</text></entry>
+  <entry label="nam_special_normal_00_dracula"><text>Three-Way Fireballs</text></entry>
+  <entry label="nam_special_normal_00_galleom"><text>Shoot</text></entry>
+  <entry label="nam_special_normal_00_ganonboss"><text>Jump Slash</text></entry>
+  <entry label="nam_special_normal_00_kiila"><text>Cross Bombs</text></entry>
+  <entry label="nam_special_normal_00_koopag"><text>Fire Breath</text></entry>
+  <entry label="nam_special_normal_00_lioleus"><text>Back Jump Fireball</text></entry>
+  <entry label="nam_special_normal_00_marx"><text>Plant</text></entry>
+  <entry label="nam_special_normal_00_masterhand"><text>Finger Gun</text></entry>
+  <entry label="nam_special_normal_00_mewtwo_masterhand"><text>Finger Gun</text></entry>
+  <entry label="nam_special_normal_help_00_crazyhand" base64="true"><text>UwBjAGEAdAB0AGUAcgAgAGIAbwBtAGIAcwAgAGYAcgBvAG0AIAB5AG8AdQByACAAZgBpAG4AZwBlAHIAcwAKAHQAaABhAHQAIAByAGEAaQBuACAAZABvAHcAbgAgAG8AbgAgAHQAaABlACAAcwB0AGEAZwBlAC4AAAA=</text></entry>
+  <entry label="nam_special_normal_help_00_darz" base64="true"><text>RAByAG8AcAAgAGIAbwBtAGIAcwAgAHQAaABhAHQAIABiAHUAcgBzAHQAIABpAG4AdABvAAoAYwByAG8AcwBzAGkAbgBnACAAYgBlAGEAbQBzACAAbwBmACAAZABhAHIAawBuAGUAcwBzAC4AAAA=</text></entry>
+  <entry label="nam_special_normal_help_00_dracula" base64="true"><text>RgBsAGkAbgBnACAAZgBpAHIAZQBiAGEAbABsAHMAIABpAG4AIAB0AGgAcgBlAGUAIABkAGkAcgBlAGMAdABpAG8AbgBzAC4ACgBJAG4AIABoAGkAcwAgAHMAZQBjAG8AbgBkACAAZgBvAHIAbQA6ACAAUwB0AGUAcAAgAFMAbABhAHMAaAAuAAAA</text></entry>
+  <entry label="nam_special_normal_help_00_galleom" base64="true"><text>RgBpAHIAZQAgAGEAIAB2AG8AbABsAGUAeQAgAG8AZgAgAHMAaABvAHQAcwAgAGYAcgBvAG0AIAB5AG8AdQByAAoAYQByAG0AIABjAGEAbgBuAG8AbgBzAC4AAAA=</text></entry>
+  <entry label="nam_special_normal_help_00_ganonboss" base64="true"><text>TABlAGEAcAAgAGgAaQBnAGgAIABhAG4AZAAgAGIAcgBpAG4AZwAgAHkAbwB1AHIAIABzAHcAbwByAGQAcwAKAGMAcgBhAHMAaABpAG4AZwAgAGQAbwB3AG4ALgAgAFMAdABlAGUAcgAgAHQAaABlACAAbABhAG4AZABpAG4AZwAKAHcAaQB0AGgAIAB0AGgAZQAgAHMAdABpAGMAawAuAAAA</text></entry>
+  <entry label="nam_special_normal_help_00_kiila" base64="true"><text>RAByAG8AcAAgAGIAbwBtAGIAcwAgAHQAaABhAHQAIABiAHUAcgBzAHQAIABpAG4AdABvAAoAYwByAG8AcwBzAGkAbgBnACAAYgBlAGEAbQBzACAAbwBmACAAbABpAGcAaAB0AC4AAAA=</text></entry>
+  <entry label="nam_special_normal_help_00_koopag" base64="true"><text>QgByAGUAYQB0AGgAZQBzACAAZgBpAHIAZQAuACAAVABoAGUAIAByAGEAbgBnAGUAIABkAGUAYwByAGUAYQBzAGUAcwAKAGkAZgAgAHUAcwBlAGQAIAB0AG8AbwAgAG0AdQBjAGgALgAgAFQAaABlACAAYQBuAGcAbABlACAAYwBhAG4ACgBiAGUAIABjAG8AbgB0AHIAbwBsAGwAZQBkACAAYQAgAGwAaQB0AHQAbABlACAAYgBpAHQALgAAAA==</text></entry>
+  <entry label="nam_special_normal_help_00_lioleus" base64="true"><text>SABvAHAAIABiAGEAYwBrACAAYQBuAGQAIABzAHAAaQB0ACAAYQAgAGYAaQByAGUAYgBhAGwAbAAuACAASQBuACAAdABoAGUACgBhAGkAcgAsACAAYwBoAGEAcgBnAGUAIABhACAAaAB1AGcAZQAgAGYAaQByAGUAYgBhAGwAbAAgAGkAbgBzAHQAZQBhAGQALgAKAEYAaQByAGUAYgBhAGwAbABzACAAZgBvAGwAbABvAHcAIAB0AGgAZQAgAHMAdABpAGMAawAuAAAA</text></entry>
+  <entry label="nam_special_normal_help_00_marx" base64="true"><text>RAByAG8AcAAgAGEAIABzAGUAZQBkACAAdABoAGEAdAAgAGcAcgBvAHcAcwAgAGkAbgB0AG8AIABhAAoAdABoAG8AcgBuAHkAIAB2AGkAbgBlAC4AIABEAHUAcgBpAG4AZwAgAEYAbAB5ACAATwB1AHQALAAgAHAAcgBlAHMAcwAKAEIAIAB0AG8AIABlAG4AZAAgAGkAdAAuAAAA</text></entry>
+  <entry label="nam_special_normal_help_00_masterhand" base64="true"><text>RgBvAHIAbQAgAGEAIABmAGkAbgBnAGUAcgAgAGcAdQBuACAAYQBuAGQAIABmAGkAcgBlACAAZQBuAGUAcgBnAHkACgBzAGgAbwB0AHMAIABhAHQAIAB5AG8AdQByACAAZgBvAGUAcwAuACAAUAByAGUAcwBzACAAQgAgAGQAdQByAGkAbgBnAAoAdABoAGUAIABtAG8AdgBlACAAdABvACAAZgBpAHIAZQAgAHQAaABlACAAbgBlAHgAdAAgAHMAaABvAHQALgAAAA==</text></entry>
+  <entry label="nam_special_normal_help_00_mewtwo_masterhand" base64="true"><text>RgBvAHIAbQAgAGEAIABmAGkAbgBnAGUAcgAgAGcAdQBuACAAYQBuAGQAIABmAGkAcgBlACAAZQBuAGUAcgBnAHkACgBzAGgAbwB0AHMAIABhAHQAIAB5AG8AdQByACAAZgBvAGUAcwAuAAAA</text></entry>
+  <entry label="nam_special_side_00_crazyhand"><text>Growing Finger</text></entry>
+  <entry label="nam_special_side_00_darz"><text>Space Rush</text></entry>
+  <entry label="nam_special_side_00_dracula"><text>Straight Fireball</text></entry>
+  <entry label="nam_special_side_00_galleom"><text>Turning Grab</text></entry>
+  <entry label="nam_special_side_00_ganonboss"><text>Homing Bomb</text></entry>
+  <entry label="nam_special_side_00_kiila"><text>Laser Rush</text></entry>
+  <entry label="nam_special_side_00_koopag"><text>Flying Slam</text></entry>
+  <entry label="nam_special_side_00_lioleus"><text>Back Jump Fireball II</text></entry>
+  <entry label="nam_special_side_00_marx"><text>Facet Eye Laser</text></entry>
+  <entry label="nam_special_side_00_masterhand"><text>Iron Ball</text></entry>
+  <entry label="nam_special_side_00_mewtwo_masterhand"><text>Chakram</text></entry>
+  <entry label="nam_special_side_help_00_crazyhand" base64="true"><text>UwB0AHIAZQB0AGMAaAAgAGEAIABmAGkAbgBnAGUAcgAgAGYAYQByACAAYQBjAHIAbwBzAHMAIAB0AGgAZQAKAHMAdABhAGcAZQAgAHQAbwAgAHAAbwBrAGUAIABkAGkAcwB0AGEAbgB0ACAAZgBvAGUAcwAuACAAUAByAGUAcwBzACAAQQAKAHQAbwAgAHAAdQBsAGwAIABpAHQAIABiAGEAYwBrACAAZQBhAHIAbAB5AC4AAAA=</text></entry>
+  <entry label="nam_special_side_help_00_darz" base64="true"><text>VABlAGEAcgAgAG8AcABlAG4AIABwAG8AcgB0AGEAbABzACAAYQBuAGQAIAByAHUAcwBoACAAdABoAHIAbwB1AGcAaAAKAHQAaABlAG0AIABmAHIAbwBtACAAYQBsAGwAIABvAHYAZQByACAAdABoAGUAIABzAHQAYQBnAGUALgAAAA==</text></entry>
+  <entry label="nam_special_side_help_00_dracula" base64="true"><text>RgBpAHIAZQAgAGEAIABmAGkAcgBlAGIAYQBsAGwAIABzAHQAcgBhAGkAZwBoAHQAIABhAGgAZQBhAGQALgAKAEkAbgAgAGgAaQBzACAAcwBlAGMAbwBuAGQAIABmAG8AcgBtADoAIABUAHUAcgBuAGkAbgBnACAAUwBoAG8AYwBrAAoAVwBhAHYAZQAuAAAA</text></entry>
+  <entry label="nam_special_side_help_00_galleom" base64="true"><text>UwBwAGkAbgAgAGEAcgBvAHUAbgBkACAAYQBuAGQAIABnAHIAYQBiACAAYQBuACAAbwBwAHAAbwBuAGUAbgB0AAoAYgBlAGgAaQBuAGQAIAB5AG8AdQAuAAAA</text></entry>
+  <entry label="nam_special_side_help_00_ganonboss" base64="true"><text>RgBpAHIAZQAgAGEAIABiAG8AbQBiACAAbwBmACAAZABhAHIAawAgAGYAaQByAGUAIAB0AGgAYQB0AAoAZgBvAGwAbABvAHcAcwAgAHQAaABlACAAcwB0AGkAYwBrAC4AAAA=</text></entry>
+  <entry label="nam_special_side_help_00_kiila" base64="true"><text>RgBpAHIAZQAgAGEAIABzAHQAbwByAG0AIABvAGYAIABsAGEAcwBlAHIAcwAgAHQAaABhAHQACgBjAHIAaQBzAHMALQBjAHIAbwBzAHMAIAB0AGgAZQAgAHcAaABvAGwAZQAgAHMAdABhAGcAZQAuAAAA</text></entry>
+  <entry label="nam_special_side_help_00_koopag" base64="true"><text>RwByAGEAYgBzACAAYQBuACAAbwBwAHAAbwBuAGUAbgB0ACwAIABqAHUAbQBwAHMAIABpAG4AdABvACAAdABoAGUAIABhAGkAcgAsAAoAYQBuAGQAIAB0AGgAZQBuACAAcwBsAGEAbQBzACAAdABoAGUAbQAgAHQAbwAgAHQAaABlACAAZwByAG8AdQBuAGQAIAByAGUAYQBsAGwAeQAgAGgAYQByAGQALgAAAA==</text></entry>
+  <entry label="nam_special_side_help_00_lioleus" base64="true"><text>SABvAHAAIABiAGEAYwBrACAAYQBuAGQAIABzAHAAaQB0ACAAYQAgAGIAaQBnAGcAZQByACAAZgBpAHIAZQBiAGEAbABsAC4ACgBJAG4AIAB0AGgAZQAgAGEAaQByACwAIABkAGkAdgBlACAAdABhAGwAbwBuAHMAIABmAGkAcgBzAHQACgBpAG4AcwB0AGUAYQBkAC4AAAA=</text></entry>
+  <entry label="nam_special_side_help_00_marx" base64="true"><text>RgBpAHIAZQAgAGwAYQBzAGUAcgBzACAAZgByAG8AbQAgAGEAIABmAGEAYwBlAHQAZQBkACAAZQB5AGUALgAKAFQAaABlACAAZQB5AGUAIABmAGwAaQBlAHMAIAB3AGgAZQByAGUAIAB5AG8AdQAgAHMAdABlAGUAcgAgAGkAdAAuAAAA</text></entry>
+  <entry label="nam_special_side_help_00_masterhand" base64="true"><text>SAB1AHIAbAAgAGgAZQBhAHYAeQAgAGkAcgBvAG4AIABiAGEAbABsAHMAIAB0AGgAYQB0ACAAYgBvAHUAbgBjAGUACgBhAGMAcgBvAHMAcwAgAHQAaABlACAAcwB0AGEAZwBlACAAYQBuAGQAIABjAHIAdQBzAGgACgBhAG4AeQBvAG4AZQAgAGkAbgAgAHQAaABlAGkAcgAgAHAAYQB0AGgALgAAAA==</text></entry>
+  <entry label="nam_special_side_help_00_mewtwo_masterhand" base64="true"><text>VABoAHIAbwB3ACAAcwBwAGkAbgBuAGkAbgBnACAAcgBpAG4AZwBzACAAbwBmACAAbABpAGcAaAB0ACAAdABoAGEAdAAKAHMAdwBlAGUAcAAgAGEAYwByAG8AcwBzACAAdABoAGUAIABzAHQAYQBnAGUALgAAAA==</text></entry>
+  <entry label="nam_special_upper_00_crazyhand"><text>Look</text></entry>
+  <entry label="nam_special_upper_00_darz"><text>Centipede</text></entry>
+  <entry label="nam_special_upper_00_dracula"><text>Fire Pillars</text></entry>
+  <entry label="nam_special_upper_00_galleom"><text>Rush</text></entry>
+  <entry label="nam_special_upper_00_ganonboss"><text>Body Attack</text></entry>
+  <entry label="nam_special_upper_00_kiila"><text>Exploding Shots</text></entry>
+  <entry label="nam_special_upper_00_koopag"><text>Whirling Fortress</text></entry>
+  <entry label="nam_special_upper_00_lioleus"><text>Assault</text></entry>
+  <entry label="nam_special_upper_00_marx"><text>Thick Laser</text></entry>
+  <entry label="nam_special_upper_00_masterhand"><text>Satellite Gun</text></entry>
+  <entry label="nam_special_upper_00_mewtwo_masterhand"><text>Iron Ball</text></entry>
+  <entry label="nam_special_upper_help_00_crazyhand" base64="true"><text>SQBuACAAdABoAGUAIABhAGkAcgAsACAAcwB3AGUAZQBwACAAYQAgAHMAZQBhAHIAYwBoAGwAaQBnAGgAdAAgAHQAaABhAHQACgBzAHQAdQBuAHMAIABhAG4AeQBvAG4AZQAgAGkAdAAgAGYAaQBuAGQAcwAuACAATgBlAGEAcgAgAHQAaABlAAoAZwByAG8AdQBuAGQALAAgAHIAaQBkAGUAIABhACAARgBpAHIAZQAgAEMAaABhAHIAaQBvAHQAIABpAG4AcwB0AGUAYQBkAC4AAAA=</text></entry>
+  <entry label="nam_special_upper_help_00_darz" base64="true"><text>UwBlAG4AZAAgAGEAIABnAGkAYQBuAHQAIABjAGUAbgB0AGkAcABlAGQAZQAgAG8AZgAgAGQAYQByAGsAbgBlAHMAcwAKAGEAZgB0AGUAcgAgAHkAbwB1AHIAIABmAG8AZQBzAC4AIABJAHQAcwAgAGgAZQBhAGQAIABmAG8AbABsAG8AdwBzAAoAdABoAGUAIABzAHQAaQBjAGsALgAAAA==</text></entry>
+  <entry label="nam_special_upper_help_00_dracula" base64="true"><text>UgBhAGkAcwBlACAAcABpAGwAbABhAHIAcwAgAG8AZgAgAGYAaQByAGUAIABmAHIAbwBtACAAdABoAGUAIABmAGwAbwBvAHIALgAKAEkAbgAgAGgAaQBzACAAcwBlAGMAbwBuAGQAIABmAG8AcgBtADoAIABIAG8AbQBpAG4AZwAgAFMAaABvAHQALgAAAA==</text></entry>
+  <entry label="nam_special_upper_help_00_galleom" base64="true"><text>VAB1AHIAbgAgAGkAbgB0AG8AIABhACAAdABhAG4AawAgAGEAbgBkACAAYwBoAGEAcgBnAGUAIAB0AG8AdwBhAHIAZAAKAHQAaABlACAAcwBpAGQAZQAgAHkAbwB1ACAAaABvAGwAZAAuAAAA</text></entry>
+  <entry label="nam_special_upper_help_00_ganonboss" base64="true"><text>QwBoAGEAcgBnAGUAIABhAHQAIAB5AG8AdQByACAAZgBvAGUAcwAgAGEAbgBkACAAcgBhAG0AIAB0AGgAZQBtAAoAdwBpAHQAaAAgAHkAbwB1AHIAIAB3AGgAbwBsAGUAIABiAG8AZAB5AC4AAAA=</text></entry>
+  <entry label="nam_special_upper_help_00_kiila" base64="true"><text>RgBpAHIAZQAgAGEAbgAgAG8AcgBiACAAbwBmACAAbABpAGcAaAB0ACAAdABoAGEAdAAgAHMAcABsAGkAdABzAAoAaQBuAHQAbwAgAGYAbwB1AHIAIABzAGgAbwB0AHMAIABhAG4AZAAgAGUAeABwAGwAbwBkAGUAcwAuAAAA</text></entry>
+  <entry label="nam_special_upper_help_00_koopag" base64="true"><text>RAB1AGMAawBzACAAaQBuAHMAaQBkAGUAIABoAGkAcwAgAGwAYQByAGcAZQAgAHMAaABlAGwAbAAgAGEAbgBkACAAcwBwAGkAbgBzAC4ACgBDAGEAbgAgAGIAZQAgAG0AbwB2AGUAZAAgAHMAaQBkAGUAdwBhAHkAcwAgAHcAaABpAGwAZQAKAHMAcABpAG4AbgBpAG4AZwAuAAAA</text></entry>
+  <entry label="nam_special_upper_help_00_lioleus" base64="true"><text>RgBsAHkAIAB1AHAAIABhAG4AZAAgAHMAdwBvAG8AcAAgAGQAbwB3AG4AIABvAG4AIAB5AG8AdQByACAAZgBvAGUAcwAuAAoASQBuACAAdABoAGUAIABhAGkAcgAsACAASABvAHcAbAAgAGkAbgBzAHQAZQBhAGQALgAAAA==</text></entry>
+  <entry label="nam_special_upper_help_00_marx" base64="true"><text>QwBoAGEAcgBnAGUAIAB1AHAAIABhAG4AZAAgAGYAaQByAGUAIABhACAAaAB1AGcAZQAgAGwAYQBzAGUAcgAKAGYAcgBvAG0AIAB5AG8AdQByACAAbQBvAHUAdABoAC4AAAA=</text></entry>
+  <entry label="nam_special_upper_help_00_masterhand" base64="true"><text>TgBlAGEAcgAgAHQAaABlACAAZwByAG8AdQBuAGQALAAgAGYAaQByAGUAIABiAGUAYQBtAHMAIABkAG8AdwBuAAoAbwBuAHQAbwAgAHQAaABlACAAcwB0AGEAZwBlACAAZgByAG8AbQAgAGEAYgBvAHYAZQAuACAASQBuACAAdABoAGUACgBhAGkAcgAsACAAZgBvAGwAZAAgAGkAbgB0AG8AIABhACAAUABhAHAAZQByACAAUABsAGEAbgBlAC4AAAA=</text></entry>
+  <entry label="nam_special_upper_help_00_mewtwo_masterhand" base64="true"><text>SAB1AHIAbAAgAGgAZQBhAHYAeQAgAGkAcgBvAG4AIABiAGEAbABsAHMAIAB0AGgAYQB0ACAAYgBvAHUAbgBjAGUACgBhAGMAcgBvAHMAcwAgAHQAaABlACAAcwB0AGEAZwBlACAAYQBuAGQAIABjAHIAdQBzAGgACgBhAG4AeQBvAG4AZQAgAGkAbgAgAHQAaABlAGkAcgAgAHAAYQB0AGgALgAAAA==</text></entry>
+  <entry label="nam_stage_name_00_crazyhand" base64="true"><text>QwByAGEAegBpAGUAcwB0AAoAbwBmACAAdABoAGUACgBDAHIAYQB6AHkACgBDAHIAYQB6AHkAIABIAGEAbgBkAAAA</text></entry>
+  <entry label="nam_stage_name_00_darz" base64="true"><text>RABhAHcAbgAgAG8AZgAKAEUAdgBpAGwACgBEAGgAYQByAGsAbwBuAAAA</text></entry>
+  <entry label="nam_stage_name_00_dracula" base64="true"><text>SwBpAG4AZwAgAG8AZgAKAEYAcgBpAGcAaAB0AAoARAByAGEAYwB1AGwAYQAAAA==</text></entry>
+  <entry label="nam_stage_name_00_galleom" base64="true"><text>TQBlAHQAYQBsACAATQBhAGMAaABpAG4AZQAKAEcAYQBsAGwAZQBvAG0AAAA=</text></entry>
+  <entry label="nam_stage_name_00_ganonboss" base64="true"><text>VABoAGUAIABEAGUAbQBvAG4ACgBLAGkAbgBnAAoARwBhAG4AbwBuAAAA</text></entry>
+  <entry label="nam_stage_name_00_kiila" base64="true"><text>RABhAHcAbgAgAG8AZgAKAEwAaQBnAGgAdAAKAEcAYQBsAGUAZQBtAAAA</text></entry>
+  <entry label="nam_stage_name_00_koopag" base64="true"><text>VABoAGUAIABGAGUAcgBvAGMAaQBvAHUAcwAKAEEAbgBkACAAQwBvAGwAbwBzAHMAYQBsACAACgBLAG8AbwBwAGEAIABLAGkAbgBnAAAA</text></entry>
+  <entry label="nam_stage_name_00_lioleus" base64="true"><text>RwB1AGEAcgBkAGkAYQBuACAAbwBmAAoAdABoAGUAIABzAGsAeQAKAFIAYQB0AGgAYQBsAG8AcwAAAA==</text></entry>
+  <entry label="nam_stage_name_00_lioleusboss" base64="true"><text>RwB1AGEAcgBkAGkAYQBuACAAbwBmAAoAdABoAGUAIABzAGsAeQAKAFIAYQB0AGgAYQBsAG8AcwAAAA==</text></entry>
+  <entry label="nam_stage_name_00_marx" base64="true"><text>TQBhAGsAZQAgAGEACgBXAGkAcwBoAAoATABpAHQAdABsAGUAIABPAG4AZQAKAE0AYQByAHgAAAA=</text></entry>
+  <entry label="nam_stage_name_00_marx2" base64="true"><text>TQBhAGsAZQAgAGEACgBXAGkAcwBoAAoATABpAHQAdABsAGUAIABPAG4AZQAKAE0AYQByAHgAAAA=</text></entry>
+  <entry label="nam_stage_name_00_masterhand" base64="true"><text>SwBpAG4AZwAgAG8AZgAgAFMAbQBhAHMAaAAKAE0AYQBzAHQAZQByACAASABhAG4AZAAAAA==</text></entry>
+  <entry label="nam_stage_name_00_mewtwo_masterhand" base64="true"><text>VwBhAHIAIAAmACAAVABoAHUAbgBkAGUAcgAKAFQAaABlACAAUgBlAGEAbAAKAE0AYQBzAHQAZQByACAASABhAG4AZAAKAEEAdwBhAGsAZQBzAAAA</text></entry>
+  <entry label="nam_stg1_BossStage_Dracula"><text>Dracula's Dungeon</text></entry>
+  <entry label="nam_stg1_BossStage_Final1"><text>Pre Dharkon and Galeem</text></entry>
+  <entry label="nam_stg1_BossStage_Final2"><text>Dharkon Vs Galeem</text></entry>
+  <entry label="nam_stg1_BossStage_Final3"><text>Dharkon Or Galeem</text></entry>
+  <entry label="nam_stg1_BossStage_Galleom"><text>Galleom</text></entry>
+  <entry label="nam_stg1_BossStage_GanonBoss"><text>Hyrule's Destruction</text></entry>
+  <entry label="nam_stg1_BossStage_Marx"><text>Marx Dream</text></entry>
+  <entry label="nam_stg1_BossStage_Rathalos"><text>Rathalos</text></entry>
+</xmsbt>

@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(shipped.options.boss_hp_hud, Some(true));
         assert_eq!(shipped.options.boss_hp_bar, Some(true));
         assert_eq!(shipped.options.boss_stacking, Some(true));
-        assert_eq!(shipped.options.cinematic_boss_entry, Some(false));
+        assert_eq!(shipped.options.cinematic_boss_entry, Some(true));
     }
 
     use super::*;

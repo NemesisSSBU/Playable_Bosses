@@ -120,39 +120,629 @@
       "ui/replace/skill/skill_0/skill_0_mewtwo_masterhand_special_upper_0.bntx"
     ],
     "ui/param/standard": [
-      "ui/replace/standard/standard_route_masterhand.prc",
-      "ui/replace/standard/standard_route_crazyhand.prc",
-      "ui/replace/standard/standard_route_darz.prc",
-      "ui/replace/standard/standard_route_kiila.prc",
-      "ui/replace/standard/standard_route_lioleus.prc",
-      "ui/replace/standard/standard_route_galleom.prc",
-      "ui/replace/standard/standard_route_dracula.prc",
-      "ui/replace/standard/standard_route_galleom.prc",
-      "ui/replace/standard/standard_route_marx.prc",
-      "ui/replace/standard/standard_route_ganonboss.prc",
-      "ui/replace/standard/standard_route_mewtwo_masterhand.prc",
-      "ui/replace/standard/standard_route_koopag.prc"
+      "ui/param/standard/standard_route_masterhand.prc",
+      "ui/param/standard/standard_route_crazyhand.prc",
+      "ui/param/standard/standard_route_darz.prc",
+      "ui/param/standard/standard_route_kiila.prc",
+      "ui/param/standard/standard_route_lioleus.prc",
+      "ui/param/standard/standard_route_galleom.prc",
+      "ui/param/standard/standard_route_dracula.prc",
+      "ui/param/standard/standard_route_marx.prc",
+      "ui/param/standard/standard_route_ganonboss.prc",
+      "ui/param/standard/standard_route_mewtwo_masterhand.prc",
+      "ui/param/standard/standard_route_koopag.prc"
     ],
     "ui/replace/chara/chara_12": [
       "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_00.bntx"
     ],
     "ui/replace/stage/stage_1": [
-	  "ui/replace/stage/stage_1/stage_1_bossstage_final1.bntx",
+      "ui/replace/stage/stage_1/stage_1_bossstage_final1.bntx",
       "ui/replace/stage/stage_1/stage_1_bossstage_final2.bntx",
       "ui/replace/stage/stage_1/stage_1_bossstage_final3.bntx",
       "ui/replace/stage/stage_1/stage_1_bossstage_galleom.bntx",
       "ui/replace/stage/stage_1/stage_1_bossstage_ganonboss.bntx",
       "ui/replace/stage/stage_1/stage_1_bossstage_marx.bntx",
-      "ui/replace/stage/stage_1/stage_1_bossstage_rathalos.bntx"
+      "ui/replace/stage/stage_1/stage_1_bossstage_rathalos.bntx",
+      "ui/replace/stage/stage_1/stage_1_bossstage_dracula.bntx"
     ],
     "ui/replace/stage/stage_2": [
-	  "ui/replace/stage/stage_2/stage_2_bossstage_final1.bntx",
+      "ui/replace/stage/stage_2/stage_2_bossstage_final1.bntx",
       "ui/replace/stage/stage_2/stage_2_bossstage_final2.bntx",
       "ui/replace/stage/stage_2/stage_2_bossstage_final3.bntx",
       "ui/replace/stage/stage_2/stage_2_bossstage_galleom.bntx",
       "ui/replace/stage/stage_2/stage_2_bossstage_ganonboss.bntx",
       "ui/replace/stage/stage_2/stage_2_bossstage_marx.bntx",
-      "ui/replace/stage/stage_2/stage_2_bossstage_rathalos.bntx"
+      "ui/replace/stage/stage_2/stage_2_bossstage_rathalos.bntx",
+      "ui/replace/stage/stage_2/stage_2_bossstage_dracula.bntx"
+    ],
+    "ui/replace/stage/stage_3": [
+      "ui/replace/stage/stage_3/stage_3_bossstage_dracula.bntx",
+      "ui/replace/stage/stage_3/stage_3_bossstage_final1.bntx",
+      "ui/replace/stage/stage_3/stage_3_bossstage_final2.bntx",
+      "ui/replace/stage/stage_3/stage_3_bossstage_final3.bntx",
+      "ui/replace/stage/stage_3/stage_3_bossstage_galleom.bntx",
+      "ui/replace/stage/stage_3/stage_3_bossstage_ganonboss.bntx",
+      "ui/replace/stage/stage_3/stage_3_bossstage_marx.bntx",
+      "ui/replace/stage/stage_3/stage_3_bossstage_rathalos.bntx"
+    ],
+    "ui/replace/stage/stage_4": [
+      "ui/replace/stage/stage_4/stage_4_bossstage_dracula.bntx",
+      "ui/replace/stage/stage_4/stage_4_bossstage_final1.bntx",
+      "ui/replace/stage/stage_4/stage_4_bossstage_final2.bntx",
+      "ui/replace/stage/stage_4/stage_4_bossstage_final3.bntx",
+      "ui/replace/stage/stage_4/stage_4_bossstage_galleom.bntx",
+      "ui/replace/stage/stage_4/stage_4_bossstage_ganonboss.bntx",
+      "ui/replace/stage/stage_4/stage_4_bossstage_marx.bntx",
+      "ui/replace/stage/stage_4/stage_4_bossstage_rathalos.bntx"
+    ]
+  },
+  "share_to_added": {
+    "ui/replace/chara/chara_0/chara_0_crazyhand_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_crazyhand_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_crazyhand_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_crazyhand_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_crazyhand_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_crazyhand_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_crazyhand_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_crazyhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_crazyhand_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_crazyhand_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_crazyhand_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_crazyhand_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_crazyhand_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_crazyhand_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_crazyhand_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_crazyhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_crazyhand_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_crazyhand_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_crazyhand_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_crazyhand_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_crazyhand_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_crazyhand_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_crazyhand_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_crazyhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_crazyhand_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_crazyhand_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_crazyhand_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_crazyhand_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_crazyhand_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_crazyhand_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_crazyhand_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_crazyhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_crazyhand_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_crazyhand_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_crazyhand_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_crazyhand_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_crazyhand_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_crazyhand_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_crazyhand_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_crazyhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_crazyhand_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_crazyhand_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_crazyhand_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_crazyhand_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_crazyhand_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_crazyhand_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_crazyhand_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_crazyhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_crazyhand_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_crazyhand_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_crazyhand_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_crazyhand_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_crazyhand_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_crazyhand_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_crazyhand_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_crazyhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_0/chara_0_darz_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_darz_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_darz_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_darz_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_darz_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_darz_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_darz_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_darz_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_darz_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_darz_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_darz_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_darz_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_darz_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_darz_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_darz_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_darz_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_darz_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_darz_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_darz_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_darz_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_darz_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_darz_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_darz_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_darz_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_darz_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_darz_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_darz_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_darz_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_darz_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_darz_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_darz_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_darz_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_darz_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_darz_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_darz_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_darz_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_darz_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_darz_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_darz_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_darz_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_darz_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_darz_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_darz_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_darz_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_darz_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_darz_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_darz_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_darz_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_darz_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_darz_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_darz_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_darz_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_darz_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_darz_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_darz_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_darz_07.bntx"
+    ],
+    "ui/replace/chara/chara_0/chara_0_kiila_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_kiila_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_kiila_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_kiila_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_kiila_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_kiila_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_kiila_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_kiila_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_kiila_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_kiila_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_kiila_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_kiila_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_kiila_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_kiila_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_kiila_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_kiila_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_kiila_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_kiila_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_kiila_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_kiila_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_kiila_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_kiila_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_kiila_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_kiila_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_kiila_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_kiila_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_kiila_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_kiila_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_kiila_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_kiila_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_kiila_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_kiila_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_kiila_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_kiila_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_kiila_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_kiila_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_kiila_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_kiila_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_kiila_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_kiila_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_kiila_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_kiila_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_kiila_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_kiila_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_kiila_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_kiila_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_kiila_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_kiila_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_kiila_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_kiila_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_kiila_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_kiila_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_kiila_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_kiila_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_kiila_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_kiila_07.bntx"
+    ],
+    "ui/replace/chara/chara_0/chara_0_marx_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_marx_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_marx_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_marx_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_marx_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_marx_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_marx_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_marx_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_marx_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_marx_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_marx_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_marx_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_marx_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_marx_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_marx_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_marx_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_marx_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_marx_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_marx_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_marx_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_marx_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_marx_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_marx_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_marx_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_marx_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_marx_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_marx_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_marx_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_marx_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_marx_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_marx_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_marx_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_marx_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_marx_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_marx_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_marx_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_marx_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_marx_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_marx_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_marx_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_marx_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_marx_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_marx_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_marx_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_marx_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_marx_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_marx_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_marx_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_marx_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_marx_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_marx_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_marx_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_marx_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_marx_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_marx_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_marx_07.bntx"
+    ],
+    "ui/replace/chara/chara_0/chara_0_ganonboss_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_ganonboss_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_ganonboss_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_ganonboss_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_ganonboss_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_ganonboss_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_ganonboss_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_ganonboss_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_ganonboss_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_ganonboss_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_ganonboss_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_ganonboss_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_ganonboss_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_ganonboss_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_ganonboss_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_ganonboss_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_ganonboss_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_ganonboss_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_ganonboss_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_ganonboss_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_ganonboss_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_ganonboss_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_ganonboss_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_ganonboss_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_ganonboss_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_ganonboss_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_ganonboss_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_ganonboss_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_ganonboss_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_ganonboss_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_ganonboss_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_ganonboss_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_ganonboss_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_ganonboss_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_ganonboss_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_ganonboss_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_ganonboss_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_ganonboss_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_ganonboss_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_ganonboss_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_ganonboss_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_ganonboss_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_ganonboss_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_ganonboss_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_ganonboss_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_ganonboss_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_ganonboss_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_ganonboss_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_ganonboss_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_ganonboss_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_ganonboss_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_ganonboss_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_ganonboss_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_ganonboss_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_ganonboss_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_ganonboss_07.bntx"
+    ],
+    "ui/replace/chara/chara_0/chara_0_dracula_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_dracula_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_dracula_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_dracula_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_dracula_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_dracula_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_dracula_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_dracula_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_dracula_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_dracula_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_dracula_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_dracula_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_dracula_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_dracula_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_dracula_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_dracula_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_dracula_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_dracula_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_dracula_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_dracula_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_dracula_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_dracula_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_dracula_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_dracula_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_dracula_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_dracula_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_dracula_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_dracula_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_dracula_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_dracula_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_dracula_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_dracula_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_dracula_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_dracula_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_dracula_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_dracula_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_dracula_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_dracula_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_dracula_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_dracula_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_dracula_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_dracula_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_dracula_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_dracula_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_dracula_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_dracula_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_dracula_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_dracula_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_dracula_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_dracula_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_dracula_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_dracula_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_dracula_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_dracula_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_dracula_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_dracula_07.bntx"
+    ],
+    "ui/replace/chara/chara_0/chara_0_lioleus_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_lioleus_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_lioleus_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_lioleus_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_lioleus_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_lioleus_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_lioleus_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_lioleus_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_lioleus_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_lioleus_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_lioleus_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_lioleus_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_lioleus_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_lioleus_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_lioleus_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_lioleus_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_lioleus_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_lioleus_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_lioleus_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_lioleus_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_lioleus_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_lioleus_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_lioleus_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_lioleus_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_lioleus_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_lioleus_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_lioleus_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_lioleus_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_lioleus_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_lioleus_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_lioleus_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_lioleus_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_lioleus_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_lioleus_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_lioleus_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_lioleus_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_lioleus_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_lioleus_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_lioleus_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_lioleus_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_lioleus_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_lioleus_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_lioleus_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_lioleus_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_lioleus_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_lioleus_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_lioleus_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_lioleus_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_lioleus_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_lioleus_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_lioleus_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_lioleus_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_lioleus_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_lioleus_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_lioleus_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_lioleus_07.bntx"
+    ],
+    "ui/replace/chara/chara_0/chara_0_galleom_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_galleom_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_galleom_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_galleom_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_galleom_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_galleom_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_galleom_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_galleom_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_galleom_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_galleom_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_galleom_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_galleom_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_galleom_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_galleom_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_galleom_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_galleom_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_galleom_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_galleom_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_galleom_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_galleom_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_galleom_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_galleom_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_galleom_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_galleom_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_galleom_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_galleom_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_galleom_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_galleom_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_galleom_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_galleom_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_galleom_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_galleom_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_galleom_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_galleom_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_galleom_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_galleom_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_galleom_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_galleom_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_galleom_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_galleom_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_galleom_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_galleom_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_galleom_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_galleom_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_galleom_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_galleom_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_galleom_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_galleom_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_galleom_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_galleom_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_galleom_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_galleom_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_galleom_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_galleom_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_galleom_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_galleom_07.bntx"
+    ],
+    "ui/replace/chara/chara_0/chara_0_mewtwo_masterhand_00.bntx": [
+      "ui/replace/chara/chara_0/chara_0_mewtwo_masterhand_01.bntx",
+      "ui/replace/chara/chara_0/chara_0_mewtwo_masterhand_02.bntx",
+      "ui/replace/chara/chara_0/chara_0_mewtwo_masterhand_03.bntx",
+      "ui/replace/chara/chara_0/chara_0_mewtwo_masterhand_04.bntx",
+      "ui/replace/chara/chara_0/chara_0_mewtwo_masterhand_05.bntx",
+      "ui/replace/chara/chara_0/chara_0_mewtwo_masterhand_06.bntx",
+      "ui/replace/chara/chara_0/chara_0_mewtwo_masterhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_1/chara_1_mewtwo_masterhand_00.bntx": [
+      "ui/replace/chara/chara_1/chara_1_mewtwo_masterhand_01.bntx",
+      "ui/replace/chara/chara_1/chara_1_mewtwo_masterhand_02.bntx",
+      "ui/replace/chara/chara_1/chara_1_mewtwo_masterhand_03.bntx",
+      "ui/replace/chara/chara_1/chara_1_mewtwo_masterhand_04.bntx",
+      "ui/replace/chara/chara_1/chara_1_mewtwo_masterhand_05.bntx",
+      "ui/replace/chara/chara_1/chara_1_mewtwo_masterhand_06.bntx",
+      "ui/replace/chara/chara_1/chara_1_mewtwo_masterhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_2/chara_2_mewtwo_masterhand_00.bntx": [
+      "ui/replace/chara/chara_2/chara_2_mewtwo_masterhand_01.bntx",
+      "ui/replace/chara/chara_2/chara_2_mewtwo_masterhand_02.bntx",
+      "ui/replace/chara/chara_2/chara_2_mewtwo_masterhand_03.bntx",
+      "ui/replace/chara/chara_2/chara_2_mewtwo_masterhand_04.bntx",
+      "ui/replace/chara/chara_2/chara_2_mewtwo_masterhand_05.bntx",
+      "ui/replace/chara/chara_2/chara_2_mewtwo_masterhand_06.bntx",
+      "ui/replace/chara/chara_2/chara_2_mewtwo_masterhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_3/chara_3_mewtwo_masterhand_00.bntx": [
+      "ui/replace/chara/chara_3/chara_3_mewtwo_masterhand_01.bntx",
+      "ui/replace/chara/chara_3/chara_3_mewtwo_masterhand_02.bntx",
+      "ui/replace/chara/chara_3/chara_3_mewtwo_masterhand_03.bntx",
+      "ui/replace/chara/chara_3/chara_3_mewtwo_masterhand_04.bntx",
+      "ui/replace/chara/chara_3/chara_3_mewtwo_masterhand_05.bntx",
+      "ui/replace/chara/chara_3/chara_3_mewtwo_masterhand_06.bntx",
+      "ui/replace/chara/chara_3/chara_3_mewtwo_masterhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_4/chara_4_mewtwo_masterhand_00.bntx": [
+      "ui/replace/chara/chara_4/chara_4_mewtwo_masterhand_01.bntx",
+      "ui/replace/chara/chara_4/chara_4_mewtwo_masterhand_02.bntx",
+      "ui/replace/chara/chara_4/chara_4_mewtwo_masterhand_03.bntx",
+      "ui/replace/chara/chara_4/chara_4_mewtwo_masterhand_04.bntx",
+      "ui/replace/chara/chara_4/chara_4_mewtwo_masterhand_05.bntx",
+      "ui/replace/chara/chara_4/chara_4_mewtwo_masterhand_06.bntx",
+      "ui/replace/chara/chara_4/chara_4_mewtwo_masterhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_7/chara_7_mewtwo_masterhand_00.bntx": [
+      "ui/replace/chara/chara_7/chara_7_mewtwo_masterhand_01.bntx",
+      "ui/replace/chara/chara_7/chara_7_mewtwo_masterhand_02.bntx",
+      "ui/replace/chara/chara_7/chara_7_mewtwo_masterhand_03.bntx",
+      "ui/replace/chara/chara_7/chara_7_mewtwo_masterhand_04.bntx",
+      "ui/replace/chara/chara_7/chara_7_mewtwo_masterhand_05.bntx",
+      "ui/replace/chara/chara_7/chara_7_mewtwo_masterhand_06.bntx",
+      "ui/replace/chara/chara_7/chara_7_mewtwo_masterhand_07.bntx"
+    ],
+    "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_00.bntx": [
+      "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_01.bntx",
+      "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_02.bntx",
+      "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_03.bntx",
+      "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_04.bntx",
+      "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_05.bntx",
+      "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_06.bntx",
+      "ui/replace/chara/chara_12/chara_12_mewtwo_masterhand_07.bntx"
     ]
   }
 }
