@@ -43,6 +43,7 @@ mod playable_masterhand;
 mod rathalos;
 mod result_camera;
 mod selection;
+mod shared_effects;
 
 use crate::config::CONFIG;
 
@@ -4179,6 +4180,7 @@ pub fn main() {
     aim::install();
     result_camera::install();
     wol_pilot::install();
+    shared_effects::install();
     // Always install the koopag agent. Amiibo preview scale and result-camera
     // observation live here. Boss-battle rules (no knockback, HP KO,
     // BOSS_RESPAWN) are gated per-frame by GIGA_BOWSER_NORMAL so an amiibo

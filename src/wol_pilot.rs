@@ -1,6 +1,7 @@
-//! The CPU pilot of World of Light's playable Master Hand. The item (kind 422) has no AI: it
-//! reads a controller, always Player 1's. For a CPU's hand the hooks below answer those reads
-//! instead, so the hand flies, turns and attacks with its own scripts.
+//! The pad of World of Light's playable Master Hand. The item (kind 422) has no AI: it reads a
+//! controller, always Player 1's. The hooks below answer those reads instead for a CPU's hand,
+//! from its own pilot, and for another player's hand, from that player's controller, so every
+//! hand flies, turns and attacks with its own scripts.
 use parking_lot::Mutex;
 use smash::app::{lua_bind::*, sv_information, sv_math, BattleObjectModuleAccessor as Boma};
 use smash::lib::lua_const::*;
@@ -14,11 +15,16 @@ extern "C" {
 
 #[derive(Clone, Copy, Default)]
 struct Pad {
+    /// The hand whose controller reads are answered.
     item: usize,
+    /// A player's host whose controller the hand reads instead of the fields below.
+    host: usize,
     x: f32,
     y: f32,
     press: i32,
     release: i32,
+    /// Button held down (the finger gun aims while held).
+    held: i32,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -39,6 +45,7 @@ struct Pilot {
     rest: i32,
     mv: usize,
     side: f32,
+    holding: bool,
 }
 
 /// Where to press a button, relative to the target: `x` back from it, `y` above it.
@@ -74,40 +81,66 @@ const NEAR: f32 = 12.0;
 /// Attack from wherever the hand is after this many frames: the spot may be out of reach.
 const LATE: i32 = 75;
 
-static PADS: Mutex<[Pad; MAX_FIGHTERS]> = Mutex::new([Pad { item: 0, x: 0.0, y: 0.0, press: -1, release: -1 }; MAX_FIGHTERS]);
-static mut PILOTS: [Pilot; MAX_FIGHTERS] = [Pilot { step: Step::Rest, frames: 0, rest: 30, mv: 0, side: 1.0 }; MAX_FIGHTERS];
+static PADS: Mutex<[Pad; MAX_FIGHTERS]> =
+    Mutex::new([Pad { item: 0, host: 0, x: 0.0, y: 0.0, press: -1, release: -1, held: -1 }; MAX_FIGHTERS]);
+static mut PILOTS: [Pilot; MAX_FIGHTERS] =
+    [Pilot { step: Step::Rest, frames: 0, rest: 30, mv: 0, side: 1.0, holding: false }; MAX_FIGHTERS];
 
-fn pad(item: *mut Boma) -> Option<Pad> {
-    PADS.lock().iter().find(|p| p.item != 0 && p.item == item as usize).copied()
+/// What `object` reads: its pilot's pad, or the controller of `object` itself or of the player
+/// whose hand it is.
+fn pad(object: *mut Boma) -> (Option<Pad>, *mut Boma) {
+    match PADS.lock().iter().find(|p| p.item != 0 && p.item == object as usize) {
+        Some(p) if p.host != 0 => (None, p.host as *mut Boma),
+        Some(p) => (Some(*p), object),
+        None => (None, object),
+    }
 }
 
 #[skyline::hook(replace = ControlModule::get_stick_x)]
 unsafe fn stick_x(item: *mut Boma) -> f32 {
-    pad(item).map_or_else(|| original!()(item), |p| p.x)
+    let (pad, from) = pad(item);
+    pad.map_or_else(|| original!()(from), |p| p.x)
 }
 
 #[skyline::hook(replace = ControlModule::get_stick_y)]
 unsafe fn stick_y(item: *mut Boma) -> f32 {
-    pad(item).map_or_else(|| original!()(item), |p| p.y)
+    let (pad, from) = pad(item);
+    pad.map_or_else(|| original!()(from), |p| p.y)
 }
 
 #[skyline::hook(replace = ControlModule::is_stick_side)]
 unsafe fn stick_side(item: *mut Boma) -> bool {
-    pad(item).map_or_else(|| original!()(item), |p| p.x.abs() > p.y.abs())
+    let (pad, from) = pad(item);
+    pad.map_or_else(|| original!()(from), |p| p.x.abs() > p.y.abs())
 }
 
 #[skyline::hook(replace = ControlModule::check_button_trigger)]
 unsafe fn button_trigger(item: *mut Boma, button: i32) -> bool {
-    pad(item).map_or_else(|| original!()(item, button), |p| p.press == button)
+    let (pad, from) = pad(item);
+    pad.map_or_else(|| original!()(from, button), |p| p.press == button)
 }
 
 #[skyline::hook(replace = ControlModule::check_button_release)]
 unsafe fn button_release(item: *mut Boma, button: i32) -> bool {
-    pad(item).map_or_else(|| original!()(item, button), |p| p.release == button)
+    let (pad, from) = pad(item);
+    pad.map_or_else(|| original!()(from, button), |p| p.release == button)
+}
+
+#[skyline::hook(replace = ControlModule::check_button_on)]
+unsafe fn button_on(item: *mut Boma, button: i32) -> bool {
+    let (pad, from) = pad(item);
+    pad.map_or_else(|| original!()(from, button), |p| p.press == button || p.held == button)
 }
 
 pub fn install() {
-    skyline::install_hooks!(stick_x, stick_y, stick_side, button_trigger, button_release);
+    skyline::install_hooks!(stick_x, stick_y, stick_side, button_trigger, button_release, button_on);
+}
+
+/// A player's hand other than Player 1's reads that player's controller.
+pub fn follow(entry: usize, item: *mut Boma, host: *mut Boma) {
+    if entry < MAX_FIGHTERS {
+        PADS.lock()[entry] = Pad { item: item as usize, host: host as usize, ..Pad::default() };
+    }
 }
 
 /// Lets go of the pad: the hand is gone, or a player has it.
@@ -142,16 +175,17 @@ unsafe fn nearest_opponent(entry: usize, x: f32, y: f32) -> Option<(*mut Boma, f
         .min_by(|a, b| (a.1 - x).hypot(a.2 - y).total_cmp(&(b.1 - x).hypot(b.2 - y)))
 }
 
-/// One frame of a CPU's hand: decides what its controller does.
-pub unsafe fn tick(entry: usize, item: *mut Boma, live: bool) {
+/// One frame of a CPU's hand: decides what its controller does. `level` is the boss strength
+/// (0 to 10): a weaker hand rests longer between moves.
+pub unsafe fn tick(entry: usize, item: *mut Boma, level: f32, live: bool) {
     if entry >= MAX_FIGHTERS || item.is_null() || !live || !sv_information::is_ready_go() {
         return clear(entry);
     }
     let p = &mut *(&raw mut PILOTS[entry]);
-    let mut out = Pad { item: item as usize, x: 0.0, y: 0.0, press: -1, release: -1 };
+    let mut out = Pad { item: item as usize, host: 0, x: 0.0, y: 0.0, press: -1, release: -1, held: -1 };
     let (x, y, lr) = (PostureModule::pos_x(item), PostureModule::pos_y(item), PostureModule::lr(item));
     let status = StatusModule::status_kind(item);
-    let turning = status == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN;
+    let turning = status == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN || status == *ITEM_STATUS_KIND_TURN;
     let free = status == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT
         || status == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_MOVE
         || status == *ITEM_STATUS_KIND_WAIT;
@@ -199,6 +233,7 @@ pub unsafe fn tick(entry: usize, item: *mut Boma, live: bool) {
             if free && (there || p.frames > LATE) && (facing || m.x == 0.0) {
                 out.press = if m.special { *CONTROL_PAD_BUTTON_SPECIAL } else { *CONTROL_PAD_BUTTON_ATTACK };
                 (out.x, out.y) = (m.stick.0 * lr, m.stick.1);
+                p.holding = p.mv == GUN;
                 p.step = Step::Attack;
                 p.frames = 0;
             } else if !facing && m.x != 0.0 {
@@ -211,18 +246,22 @@ pub unsafe fn tick(entry: usize, item: *mut Boma, live: bool) {
             if p.frames > 4 && free {
                 p.step = Step::Rest;
                 p.frames = 0;
-                p.rest = 15 + sv_math::rand(smash::hash40("fighter"), 45);
+                p.holding = false;
+                let slower = ((10.0 - level.clamp(0.0, 10.0)) * 9.0) as i32;
+                p.rest = 15 + sv_math::rand(smash::hash40("fighter"), 45) + slower;
             } else if p.mv == GUN {
                 // Aim along the finger, then let go to fire.
                 (out.x, out.y) = fly(tx + p.side * MOVES[GUN].x, ty + MOVES[GUN].y);
                 if p.frames > 30 && (dy + MOVES[GUN].y).abs() < 6.0 || p.frames > 90 {
                     out.release = *CONTROL_PAD_BUTTON_SPECIAL;
+                    p.holding = false;
                 }
             } else if status == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM {
                 (out.x, out.y) = (steer(dx, 1.0), 0.0);
             }
         }
     }
+    out.held = if p.holding { *CONTROL_PAD_BUTTON_SPECIAL } else { -1 };
     PADS.lock()[entry] = out;
 }
 

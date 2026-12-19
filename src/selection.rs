@@ -2827,21 +2827,6 @@ unsafe fn expected_css_hash_for_selector(expected_selector_id: i32) -> Option<u6
     }
 }
 
-/// WOL Master Hand (true) or Master Hand (false), when that is the boss an entry loaded this
-/// match. The fighter loader reports every entry (empty ones as none) before any boss item spawns.
-pub unsafe fn entry_loaded_master_hand(entry: usize) -> Option<bool> {
-    if entry >= MAX_FIGHTERS
-        || CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY[entry] != OpaqueSelectionCacheOrigin::ConfirmedFighterLoad
-    {
-        return None;
-    }
-    match CACHED_BOSS_UI_HASH_BY_ENTRY[entry] {
-        UI_CHARA_MEWTWO_MASTERHAND_HASH => Some(true),
-        UI_CHARA_MASTERHAND_HASH => Some(false),
-        _ => None,
-    }
-}
-
 /// Galeem (true) or Dharkon (false), when that is the boss an entry loaded this match.
 pub unsafe fn entry_loaded_light_dark(entry: usize) -> Option<bool> {
     if entry >= MAX_FIGHTERS

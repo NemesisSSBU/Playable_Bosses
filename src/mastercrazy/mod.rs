@@ -3774,7 +3774,7 @@ unsafe fn restore_master_hand_after_item_wipe(
     MASTER_STATE[ENTRY_ID].result_spawned = false;
     MASTER_EXISTS[ENTRY_ID] = true;
     let boss_boma = acquire_master_hand_item(module_accessor, entry)?;
-    initialize_master_hand_boss(boss_boma, CONFIG.options.boss_difficulty.unwrap_or(10.0));
+    initialize_master_hand_boss(boss_boma, crate::boss_helpers::boss_difficulty(module_accessor));
     WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
     ModelModule::set_scale(module_accessor, 0.0001);
     let boss_pos = Vector3f {
@@ -3845,7 +3845,7 @@ unsafe fn restore_crazy_hand_after_item_wipe(
     CRAZY_STATE[ENTRY_ID_2].result_spawned = false;
     CRAZY_EXISTS[ENTRY_ID_2] = true;
     let boss_boma = acquire_crazy_hand_item(module_accessor, entry)?;
-    initialize_crazy_hand_boss(boss_boma, CONFIG.options.boss_difficulty.unwrap_or(10.0));
+    initialize_crazy_hand_boss(boss_boma, crate::boss_helpers::boss_difficulty(module_accessor));
     WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
     ModelModule::set_scale(module_accessor, 0.0001);
     let boss_pos = Vector3f {
@@ -4268,7 +4268,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         let lua_state = fighter.lua_state_agent;
                         let module_accessor =
                             smash::app::sv_system::battle_object_module_accessor(lua_state);
-                        let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
+                        let get_boss_intensity = crate::boss_helpers::boss_difficulty(module_accessor);
                         ENTRY_ID = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = !hand_entrance_owns_entry(ENTRY_ID, false)
                             && boss_helpers::needs_hidden_host_entry_init(
@@ -4361,7 +4361,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             let lua_state = fighter.lua_state_agent;
                             let module_accessor =
                                 smash::app::sv_system::battle_object_module_accessor(lua_state);
-                            let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
+                            let get_boss_intensity = crate::boss_helpers::boss_difficulty(module_accessor);
                             ENTRY_ID = boss_helpers::entry_id(module_accessor);
                             MASTER_STATE[ENTRY_ID].exists_public = true;
                             MASTER_STATE[ENTRY_ID].result_spawned = false;
@@ -8080,7 +8080,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                         let lua_state = fighter.lua_state_agent;
                         let module_accessor =
                             smash::app::sv_system::battle_object_module_accessor(lua_state);
-                        let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
+                        let get_boss_intensity = crate::boss_helpers::boss_difficulty(module_accessor);
                         ENTRY_ID_2 = boss_helpers::entry_id(module_accessor);
                         let needs_entry_init = !hand_entrance_owns_entry(ENTRY_ID_2, true)
                             && boss_helpers::needs_hidden_host_entry_init(
@@ -8174,7 +8174,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             let lua_state = fighter.lua_state_agent;
                             let module_accessor =
                                 smash::app::sv_system::battle_object_module_accessor(lua_state);
-                            let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
+                            let get_boss_intensity = crate::boss_helpers::boss_difficulty(module_accessor);
                             ENTRY_ID_2 = boss_helpers::entry_id(module_accessor);
                             CRAZY_STATE[ENTRY_ID_2].exists_public = true;
                             MASTER_STATE[ENTRY_ID].result_spawned = false;

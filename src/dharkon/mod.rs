@@ -227,7 +227,7 @@ unsafe fn restore_dharkon_after_item_wipe(
 
     let boss_boma =
         boss_helpers::acquire_boss_item(module_accessor, &raw mut BOSS_ID, *ITEM_KIND_DARZ)?;
-    let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
+    let get_boss_intensity = crate::boss_helpers::boss_difficulty(module_accessor);
     WorkModule::set_float(
         boss_boma,
         get_boss_intensity,
@@ -587,7 +587,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 EXISTS_PUBLIC = true;
                                 RESULT_SPAWNED = false;
                                 let get_boss_intensity =
-                                    CONFIG.options.boss_difficulty.unwrap_or(10.0);
+                                    crate::boss_helpers::boss_difficulty(module_accessor);
                                 let Some(boss_boma) = boss_helpers::acquire_boss_item(
                                     module_accessor,
                                     &raw mut BOSS_ID,
@@ -730,7 +730,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             ) else {
                                 return;
                             };
-                            let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
+                            let get_boss_intensity = crate::boss_helpers::boss_difficulty(module_accessor);
                             WorkModule::set_float(
                                 boss_boma,
                                 get_boss_intensity,

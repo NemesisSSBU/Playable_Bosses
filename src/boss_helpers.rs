@@ -130,17 +130,67 @@ pub unsafe fn is_operation_cpu_entry(
     // personality, or learning-state accessor. An ordinary CPU and a Figure
     // Player are therefore indistinguishable at this boundary.
     //
-    // Consequence, recorded deliberately rather than papered over: every boss
-    // spawn writes `BOSS_DIFFICULTY` into the boss item's
-    // `ITEM_INSTANCE_WORK_FLOAT_LEVEL` unconditionally, so an FP-backed boss
-    // receives the configured difficulty rather than its own amiibo level.
-    // That cannot be fixed by gating on this predicate — gating on it would
-    // catch FPs too. Input authority IS preserved (the plugin only sets
-    // `CONTROLLABLE` when this returns false, so Nintendo keeps driving CPU
-    // and FP hosts). Do not invent an amiibo-level -> difficulty mapping to
-    // close the gap; no source-backed relationship exists.
+    // Consequence: `boss_difficulty` gives every operation-CPU boss the level
+    // its own AI slot reads, an FP's included. Input authority IS preserved (the
+    // plugin only sets `CONTROLLABLE` when this returns false, so Nintendo keeps
+    // driving CPU and FP hosts).
     let info = fighter_information_entry(fighter_manager, entry_id);
     !info.is_null() && FighterInformation::is_operation_cpu(info)
+}
+
+/// Boss strength, as the boss intensity of Classic Mode (0 to 10): a CPU boss gets its level
+/// from the character select screen, a player's boss `BOSS_DIFFICULTY`.
+pub unsafe fn boss_difficulty(host: *mut BattleObjectModuleAccessor) -> f32 {
+    let configured = crate::config::CONFIG.options.boss_difficulty.unwrap_or(10.0);
+    let manager = fighter_manager();
+    if host.is_null() || manager.is_null() || !is_operation_cpu_entry(manager, entry_id(host)) {
+        return configured;
+    }
+    cpu_level(manager, entry_id(host)).map_or(configured, |level| level as f32 / 10.0)
+}
+
+/// The game's CPU AI slots, found through the code that hands an entry its slot (13.0.4 and
+/// 13.0.5 share it); None if that code is not the code this was written against.
+unsafe fn ai_slots() -> Option<usize> {
+    static AT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| unsafe {
+        let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+        let code = |off: usize| ((text + off) as *const u32).read();
+        // ldr x24, [x23, #0x4178]; ldr w1, [x24, #0x6c]; ldr x19, [x0, #0x980]; ldr w9, [x0, #0xc0c]
+        let expected = [(0x60f320, 0xf960bef8), (0x60f33c, 0xb9406f01), (0x313bc0, 0xf944c013), (0x313bd0, 0xb94c0c09)];
+        if expected.iter().any(|&(off, word)| code(off) != word) {
+            return None;
+        }
+        adrp_ldr_target(text + 0x60f330, code(0x60f330), code(0x60f334))
+    })
+}
+
+/// The address an `adrp` at `pc` and the 64-bit `ldr` after it read.
+fn adrp_ldr_target(pc: usize, adrp: u32, ldr: u32) -> Option<usize> {
+    if adrp & 0x9f00_0000 != 0x9000_0000 || ldr & 0xffc0_0000 != 0xf940_0000 {
+        return None;
+    }
+    let pages = (((((adrp >> 5) & 0x7ffff) << 2) | ((adrp >> 29) & 3)) as i64) << 43 >> 43;
+    let page = ((pc as i64 & !0xfff) + (pages << 12)) as usize;
+    Some(page + ((ldr >> 10) & 0xfff) as usize * 8)
+}
+
+/// A CPU's level from the character select screen as its AI reads it: 0 to 100 (level 1 = 0,
+/// 3 = 21, 9 = 100, `FIGHTER_AI_CP_LEVEL_*`). Each entry points to its AI slot's index.
+unsafe fn cpu_level(manager: *mut FighterManager, entry: usize) -> Option<i32> {
+    let slots = (ai_slots()? as *const usize).read();
+    let fe = smash::app::lua_bind::FighterManager::get_fighter_entry(manager, FighterEntryID(entry as i32)) as usize;
+    if slots == 0 || fe == 0 {
+        return None;
+    }
+    let link = ((fe + 0x4178) as *const usize).read();
+    let table = (slots as *const usize).read();
+    if link == 0 || table == 0 {
+        return None;
+    }
+    let slot = ((link + 0x6c) as *const i32).read();
+    let ai = if slot < 0 { 0 } else { ((table + slot as usize * 8) as *const usize).read() };
+    (ai != 0).then(|| ((ai + 0xc0c) as *const i32).read().clamp(0, 100))
 }
 
 /// The current public bindings expose the operation-CPU bit, but do not expose
@@ -2064,6 +2114,13 @@ pub fn is_classic_staffroll_stage(stage_id: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_the_cpu_ai_slots_from_the_game_code() {
+        // 13.0.5 text 0x60f330: adrp x25, 0x52b6000; ldr x0, [x25, #0xfd8]
+        assert_eq!(super::adrp_ldr_target(0x60f330, 0xf0026539, 0xf947ef20), Some(0x52b6fd8));
+        assert_eq!(super::adrp_ldr_target(0x60f330, 0xb9406f01, 0xf947ef20), None);
+    }
+
     #[test]
     fn a_lost_death_is_asked_for_again_only_until_it_starts() {
         let (dead, standby) = (64, 0);
