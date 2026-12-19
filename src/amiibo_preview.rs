@@ -76,7 +76,6 @@ const RATHALOS_MAX_ACQUIRE_REQUESTS: u8 = 2;
 // One menu-only visual fallback request after the boss backing exhausts, then
 // fail closed. Presentation-only: it changes no identity and no other path.
 const RATHALOS_FALLBACK_SETTLE_FRAMES: u8 = PREVIEW_TRANSFORM_STABILIZATION_FRAMES;
-const DRACULA_PREVIEW_KEY: &str = "dracula";
 
 // The NRO hook is a safe observation boundary for the first Switch trace. It
 // tells us which lazily loaded UI module owns the amiibo screen without
@@ -603,6 +602,25 @@ extern "Rust" fn log_nro_unload(info: &skyline::nro::NroInfo) {
     log_nro_event("unload", info);
 }
 
+extern "C" {
+    #[link_name = "\u{1}_ZN3lib8L2CAgent4sortERKNS_8L2CValueE"]
+    fn sort_list(agent: u64, list: *const usize);
+}
+
+/// The amiibo screen loads no boss params, so the position lists that both of Dracula's forms
+/// sort as they start are empty there, and the game's sort crashes on an empty list.
+#[skyline::hook(replace = sort_list)]
+unsafe fn skip_empty_sort(agent: u64, list: *const usize) {
+    let table = *list.add(1) as *const usize;
+    if *table.add(1) != *table.add(2) {
+        original!()(agent, list);
+    }
+}
+
+pub fn install() {
+    skyline::install_hook!(skip_empty_sort);
+}
+
 /// Install only the version-independent NRO lifecycle trace needed to find
 /// the native amiibo viewer module on hardware. This does not hook a viewer
 /// function and does not create or mutate any preview object.
@@ -634,8 +652,7 @@ enum ItemPresentationAcquireRecipe {
     // Rathalos alone: `have_item(ITEM_KIND_LIOLEUSBOSS)` returns safely but
     // hardware proved the object never reaches a host slot. After that bounded
     // primary exhausts, one menu-only visual fallback request for
-    // ITEM_KIND_LIOLEUS is made, accepted only on an exact kind match. This
-    // shares no state or assumption with the Dracula block.
+    // ITEM_KIND_LIOLEUS is made, accepted only on an exact kind match.
     RathalosBossThenVisualFallback,
 }
 
@@ -1156,17 +1173,11 @@ pub fn configure_mapping_profiles(mappings: &[crate::amiibo::ConfiguredBossAmiib
     }
 }
 
-/// Truthful startup status for a configured mapping. Dracula is reported as
-/// permanently blocked: every known `have_item` path for both of his backings
-/// crashes on stage 0x135, so the preview never attempts acquisition and there
-/// is no configuration option that can re-arm it.
+/// Truthful startup status for a configured mapping.
 fn mapping_runtime_status(
     profile: &BossAmiiboPreviewProfile,
     backing: Option<VerifiedPreviewBacking>,
 ) -> &'static str {
-    if profile.key == DRACULA_PREVIEW_KEY {
-        return "acquisition_blocked_all_known_have_item_paths_crash_fail_closed";
-    }
     match backing {
         Some(VerifiedPreviewBacking::Item { .. }) if profile_rollout_enabled(profile) => {
             "stage_135_runtime_enabled"
@@ -4282,36 +4293,6 @@ pub unsafe fn frame(module_accessor: *mut BattleObjectModuleAccessor, stage_id: 
     state.phase = AmiiboPreviewPhase::CreatingPresentation;
     state.create_attempted = true;
     state.frames_host_ready_to_create = state.frames_since_viewer_host_ready;
-    // Dracula is unconditionally fail-closed. Hardware crashed inside
-    // `ItemModule::have_item` on stage 0x135 for every backing and every
-    // preparation tried:
-    //   ITEM_KIND_DRACULA  immediate / WOL-prepared / tiny-host / 16-frame settle
-    //   ITEM_KIND_DRACULA2 immediate / WOL-prepared / tiny-host / 16-frame settle
-    // The last run reached `phase=host_settled host_settle_frames=16
-    // request_issued=true requested_kind=373` and never returned. The problem
-    // is therefore neither timing nor which Dracula kind is passed, so no
-    // further `have_item` experiment may be run from this stage and there is
-    // deliberately no configuration option that can re-arm one. Fail closed
-    // before ANY host mutation: no slot clearing, no host shrink, no
-    // `have_item`, no retry. The native viewer is preserved untouched.
-    //
-    // His presentation profile below is kept intact so that a future safe
-    // Dracula BattleObject factory needs no transform work.
-    if profile.key == DRACULA_PREVIEW_KEY {
-        if crate::debug::enabled() {
-            crate::boss_log!(
-                "[PB][AmiiboDraculaAcquire] generation={} logical_boss={} phase=blocked_all_known_have_item_paths_crash stage=0x{:x} host_object_id=0x{:x} phase1_kind={} phase2_kind={} action=preserve_native_viewer_no_have_item",
-                state.viewer_generation,
-                profile.key,
-                stage_id,
-                host_id,
-                *ITEM_KIND_DRACULA,
-                *ITEM_KIND_DRACULA2,
-            );
-        }
-        state.phase = AmiiboPreviewPhase::DeferredUntilSupported;
-        return false;
-    }
     if crate::debug::enabled() {
         let current_host_position = viewer_host_position(module_accessor);
         crate::boss_log!(
@@ -4862,13 +4843,11 @@ mod tests {
         assert!(owns_boss_local_transform(marx));
     }
 
-    /// Dracula now uses Master Hand's exact acquisition path — a plain
+    /// Dracula uses Master Hand's exact acquisition path — a plain
     /// `have_item` on the viewer-host-ready frame — with his own phase-1 item.
-    /// It is config-gated because that call has crashed on hardware for every
-    /// backing and preparation tried so far, so a normal install never reaches
-    /// it and the viewer shows native Mario.
+    /// `skip_empty_sort` is what keeps his scripts from crashing there.
     #[test]
-    fn dracula_uses_master_hands_direct_path_behind_a_config_gate() {
+    fn dracula_uses_master_hands_direct_path() {
         let dracula = profile_for_ui_chara_id("ui_chara_dracula").unwrap();
         let master_hand = profile_for_ui_chara_id("ui_chara_masterhand").unwrap();
 
@@ -4892,20 +4871,6 @@ mod tests {
                 assert_eq!(source, "ITEM_KIND_DRACULA (battle-proven phase 1)");
             }
             _ => panic!("Dracula must use his phase 1 backing"),
-        }
-
-        // The gate is keyed on the boss, so no other profile can be blocked by
-        // it and Dracula cannot silently inherit a different recipe's policy.
-        assert_eq!(dracula.key, DRACULA_PREVIEW_KEY);
-        for profile in profiles() {
-            let gated = profile.key == DRACULA_PREVIEW_KEY;
-            assert_eq!(
-                mapping_runtime_status(profile, unsafe { verified_presentation_backing(profile) })
-                    == "acquisition_blocked_all_known_have_item_paths_crash_fail_closed",
-                gated,
-                "boss {} has the wrong runtime status",
-                profile.key
-            );
         }
 
         // Transform ownership is untouched and matches the working bosses.
@@ -5053,40 +5018,6 @@ mod tests {
                 ItemPresentationAcquireRecipe::Direct
             );
         }
-    }
-
-    /// Dracula is unconditionally fail-closed. Every known `have_item` path
-    /// for both backings crashed on hardware, so nothing — including any
-    /// configuration option — may reach that boundary from stage 0x135.
-    #[test]
-    fn dracula_is_permanently_blocked_with_no_config_escape() {
-        let dracula = profile_for_ui_chara_id("ui_chara_dracula").unwrap();
-        assert_eq!(dracula.key, DRACULA_PREVIEW_KEY);
-        assert_eq!(
-            mapping_runtime_status(dracula, unsafe { verified_presentation_backing(dracula) }),
-            "acquisition_blocked_all_known_have_item_paths_crash_fail_closed"
-        );
-        // Only Dracula is blocked; nothing else inherits it.
-        for profile in profiles() {
-            let blocked =
-                mapping_runtime_status(profile, unsafe { verified_presentation_backing(profile) })
-                    == "acquisition_blocked_all_known_have_item_paths_crash_fail_closed";
-            assert_eq!(
-                blocked,
-                profile.key == DRACULA_PREVIEW_KEY,
-                "{}",
-                profile.key
-            );
-        }
-        // The presentation profile survives for a future safe factory.
-        assert_eq!(
-            dracula.host_orientation_recipe,
-            AmiiboHostOrientationRecipe::NativeHost
-        );
-        assert_eq!(dracula.presentation_rotation, Some([0.0, 0.0, -90.0]));
-        assert_eq!(dracula.position_offset, [0.36, 0.17, 0.0]);
-        assert_eq!(dracula.preview_scale, Some(0.45));
-        assert_eq!(dracula.idle_motion, "wait");
     }
 
     /// Presentation-only backing swap. Hardware proved `"wait"` was accepted
@@ -5548,31 +5479,17 @@ mod tests {
         assert_eq!(wrap_calibration_degrees(-190.0), 170.0);
     }
 
-    /// Startup diagnostics must report Dracula as a config-gated single
-    /// attempt against a known crash boundary, not as a plainly enabled
-    /// preview. Every other item backing stays enabled and Giga Bowser stays
-    /// on the viewer-owned native-fighter route.
+    /// Every item backing is enabled, and Giga Bowser stays on the
+    /// viewer-owned native-fighter route.
     #[test]
-    fn mapping_runtime_status_reports_dracula_config_gated() {
-        let dracula = profile_for_ui_chara_id("ui_chara_dracula").unwrap();
-        let dracula_backing = unsafe { verified_presentation_backing(dracula) };
-        assert!(dracula_backing.is_some());
-        assert_eq!(
-            mapping_runtime_status(dracula, dracula_backing),
-            "acquisition_blocked_all_known_have_item_paths_crash_fail_closed"
-        );
-
+    fn mapping_runtime_status_enables_every_boss() {
         for profile in profiles() {
             let backing = unsafe { verified_presentation_backing(profile) };
             assert!(backing.is_some(), "boss {} lost its backing", profile.key);
-            let expected = if profile.key == DRACULA_PREVIEW_KEY {
-                "acquisition_blocked_all_known_have_item_paths_crash_fail_closed"
-            } else {
-                match profile.preview_kind {
-                    BossAmiiboPreviewKind::ItemPresentation => "stage_135_runtime_enabled",
-                    BossAmiiboPreviewKind::NativeFighterPresentation => {
-                        "native_fighter_viewer_owned_no_plugin_presentation"
-                    }
+            let expected = match profile.preview_kind {
+                BossAmiiboPreviewKind::ItemPresentation => "stage_135_runtime_enabled",
+                BossAmiiboPreviewKind::NativeFighterPresentation => {
+                    "native_fighter_viewer_owned_no_plugin_presentation"
                 }
             };
             assert_eq!(mapping_runtime_status(profile, backing), expected);

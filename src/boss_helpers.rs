@@ -9,13 +9,13 @@ use smash::app::ItemKind;
 use smash::lib::lua_const::*;
 use smash::phx::Hash40;
 use smash::phx::Vector3f;
+use smash::phx::Vector4f;
 
 static mut FIGHTER_MANAGER_ADDR: usize = 0;
 static mut ITEM_MANAGER_ADDR: usize = 0;
 static mut LAST_TRANSITION_BLOCK_SIGNATURE: [u64; 8] = [u64::MAX; 8];
 static mut LAST_STATUS_TRACE_SIGNATURE: [u64; 8] = [u64::MAX; 8];
 static mut LAST_SCENE_PHASE_SIGNATURE: [u64; 8] = [u64::MAX; 8];
-static mut LAST_PRE_GO_SIGNATURE: [u64; 8] = [u64::MAX; 8];
 static mut LAST_NATIVE_DRIFT_STATUS: [i32; 8] = [i32::MIN; 8];
 static mut LAST_NATIVE_DRIFT_READY_GO: [u8; 8] = [0xff; 8];
 static mut PRE_GO_ACQUIRED_TRAIT_FLAG: [i32; 8] = [i32::MIN; 8];
@@ -390,142 +390,55 @@ unsafe fn note_acquired(entry: usize, boss_boma: *mut BattleObjectModuleAccessor
 fn record_acquired_boss(
     tracked_id: &mut u32,
     held: Option<(i32, u32, *mut BattleObjectModuleAccessor)>,
-    excluded_id: u32,
 ) -> Option<*mut BattleObjectModuleAccessor> {
-    let acquired = held.filter(|&(_, id, boma)| id != 0 && id != excluded_id && !boma.is_null());
+    let acquired = held.filter(|&(_, id, boma)| id != 0 && !boma.is_null());
     *tracked_id = acquired.map_or(0, |(_, id, _)| id);
     acquired.map(|(_, _, boma)| boma)
 }
 
-fn claim_light_dark_decoy<T>(
-    held_decoy: impl Fn() -> Option<(i32, T)>,
-    occupied: impl Fn(i32) -> bool,
-    spawn: impl FnOnce(i32),
-) -> Option<(i32, T)> {
-    if let Some(held) = held_decoy() {
-        return Some(held);
-    }
-    let slot = [*FIGHTER_HAVE_ITEM_WORK_MAIN, *FIGHTER_HAVE_ITEM_WORK_TEMPORARY]
-        .into_iter()
-        .find(|&slot| !occupied(slot))?;
-    spawn(slot);
-    held_decoy().filter(|(found_slot, _)| *found_slot == slot)
-}
-
-/// Repair the target without releasing the host's live boss or blocking its frame on failure.
-pub unsafe fn repair_missing_light_dark_decoy(
-    host: *mut BattleObjectModuleAccessor,
-    ids: *mut [u32; 8],
-    entry: usize,
-) {
-    let kind = *ITEM_KIND_DRACULA2;
-    if tracked_item_by_kind(ids, entry, kind).is_some() {
-        return;
-    }
-    (*ids)[entry] = 0;
-    if crate::should_quarantine_boss_frame(host) {
-        return;
-    }
-    let Some((slot, (id, boma))) = claim_light_dark_decoy(
-        || held_item_by_kind(host, &[kind]).map(|(slot, id, boma)| (slot, (id, boma))),
-        |slot| ItemModule::is_have_item(host, slot),
-        |slot| {
-            ItemModule::have_item(host, ItemKind(kind), 0, slot, false, false);
-            SoundModule::stop_se(host, Hash40::new("se_item_item_get"), 0);
-        },
-    ) else {
-        return;
-    };
-    (*ids)[entry] = id;
-    ModelModule::set_scale(boma, HIDDEN_HOST_SCALE);
-    ItemModule::throw_item(host, 0.0, 0.0, 0.0, slot, true, 0.0);
-    // The normal ready-go update parks this helper at the live boss on this same frame.
-    crate::boss_log!("[PB][Recover] helper_only entry={} hidden_cpu=0x{:x} slot={}", entry, id, slot);
-}
-
-/// Keep the thrown helper when only the visible boss spawn needs retrying.
-pub unsafe fn recover_light_dark_decoy(
-    host: *mut BattleObjectModuleAccessor,
-    ids: *mut [u32; 8],
-    entry: usize,
-) -> Option<(u32, *mut BattleObjectModuleAccessor)> {
-    let kind = *ITEM_KIND_DRACULA2;
-    let (id, boma) = match tracked_item_by_kind(ids, entry, kind) {
-        Some(decoy) => decoy,
-        None => {
-            if crate::should_quarantine_boss_frame(host) {
-                return None;
-            }
-            ItemModule::remove_all(host);
-            let boma = acquire_boss_item(host, ids, kind)?;
-            ((*ids)[entry], boma)
-        }
-    };
-    ModelModule::set_scale(boma, HIDDEN_HOST_SCALE);
-    if ItemModule::is_have_item(host, 0) && ItemModule::get_have_item_id(host, 0) as u32 == id {
-        ItemModule::throw_item(host, 0.0, 0.0, 0.0, 0, true, 0.0);
-    }
-    Some((id, boma))
-}
-
-/// Same as [`acquire_boss_item`], but skips an item the host is already
-/// holding. Galeem and Dharkon park a hidden decoy in slot 0, so the freshly
-/// created boss has to be located by scanning past it rather than assuming
-/// slot 0. Rebuilt on `acquire_boss_item` so it keeps the transition-quarantine
-/// guard; the pre-quarantine version in git history does not have it.
-pub unsafe fn acquire_boss_item_excluding(
-    module_accessor: *mut BattleObjectModuleAccessor,
-    slot_ids: *mut [u32; 8],
-    item_kind: i32,
-    excluded_item_id: u32,
-) -> Option<*mut BattleObjectModuleAccessor> {
-    if module_accessor.is_null() || slot_ids.is_null() {
+/// The team of an entry's current fighter.
+pub unsafe fn host_team(entry: usize) -> Option<u64> {
+    let manager = fighter_manager();
+    if entry >= 8 || manager.is_null() {
         return None;
     }
-    let entry = entry_id(module_accessor);
-    if entry >= 8 {
+    let fighter_entry =
+        smash::app::lua_bind::FighterManager::get_fighter_entry(manager, smash::app::FighterEntryID(entry as i32))
+            as *mut smash::app::FighterEntry;
+    if fighter_entry.is_null() {
         return None;
     }
-    if crate::should_quarantine_boss_frame(module_accessor) {
-        if crate::debug::enabled()
-            && transition_block_log_once(2, entry, item_kind as u32, excluded_item_id)
-        {
-            crate::boss_log!(
-                "[PB][BossItem] acquire_blocked reason=transition_quarantine entry={} requested_kind={} excluded=0x{:x} stage=0x{:x}",
-                entry,
-                item_kind,
-                excluded_item_id,
-                smash::app::stage::get_stage_id()
-            );
-        }
+    let id = FighterEntry::current_fighter_id(fighter_entry) as u32;
+    if !sv_battle_object::is_active(id) {
         return None;
     }
-    if crate::debug::enabled() {
-        reset_transition_block_log(entry);
-    }
-    ItemModule::have_item(module_accessor, ItemKind(item_kind), 0, 0, false, false);
-    SoundModule::stop_se(module_accessor, Hash40::new("se_item_item_get"), 0);
-    let held = held_item_by_kind(module_accessor, &[item_kind]);
-    let acquired = record_acquired_boss(&mut (*slot_ids)[entry], held, excluded_item_id);
-    if let Some(boss_boma) = acquired {
-        ensure_boss_item_visible(boss_boma);
-        note_acquired(entry, boss_boma, (*slot_ids)[entry]);
-    }
-    if crate::debug::enabled() {
-        crate::boss_log!(
-            "[PB][BossItem] acquire_excluding entry={} requested_kind={} excluded=0x{:x} acquired_id=0x{:x} acquired_kind={} stage=0x{:x}",
-            entry,
-            item_kind,
-            excluded_item_id,
-            (*slot_ids)[entry],
-            acquired.map_or(-1, |_| item_kind),
-            smash::app::stage::get_stage_id()
-        );
-    }
-    acquired
+    let host = sv_battle_object::module_accessor(id);
+    (!host.is_null()).then(|| TeamModule::team_no(host))
 }
 
-#[inline(always)]
+/// A Galeem or Dharkon created before GO with the other on its team, while the cinematic
+/// entry is on, gets the pair variation: its item then plays the game's joint entrance
+/// (entry2) instead of its own.
+unsafe fn boss_item_variation(host: *mut BattleObjectModuleAccessor, item_kind: i32) -> i32 {
+    let light = item_kind == *ITEM_KIND_KIILA;
+    if !(light || item_kind == *ITEM_KIND_DARZ)
+        || !crate::boss_intro::armed()
+        || smash::app::sv_information::is_ready_go()
+    {
+        return 0;
+    }
+    let me = entry_id(host);
+    let team = Some(TeamModule::team_no(host));
+    let partner = (0..8).any(|e| {
+        e != me && crate::selection::entry_loaded_light_dark(e) == Some(!light) && host_team(e) == team
+    });
+    match (partner, light) {
+        (false, _) => 0,
+        (true, true) => *ITEM_VARIATION_KIILA_DARZ,
+        (true, false) => *ITEM_VARIATION_DARZ_KIILA,
+    }
+}
+
 pub unsafe fn acquire_boss_item(
     module_accessor: *mut BattleObjectModuleAccessor,
     slot_ids: *mut [u32; 8],
@@ -571,10 +484,14 @@ pub unsafe fn acquire_boss_item(
             smash::app::stage::get_stage_id()
         );
     }
-    ItemModule::have_item(module_accessor, ItemKind(item_kind), 0, 0, false, false);
+    let variation = boss_item_variation(module_accessor, item_kind);
+    if variation != 0 {
+        crate::boss_log!("[PB][BossItem] entry={entry} kind={item_kind} joins its partner's entrance (variation {variation})");
+    }
+    ItemModule::have_item(module_accessor, ItemKind(item_kind), variation, 0, false, false);
     SoundModule::stop_se(module_accessor, Hash40::new("se_item_item_get"), 0);
     let held = held_item_by_kind(module_accessor, &[item_kind]);
-    let acquired = record_acquired_boss(&mut (*slot_ids)[entry], held, 0);
+    let acquired = record_acquired_boss(&mut (*slot_ids)[entry], held);
     if let Some(boss_boma) = acquired {
         ensure_boss_item_visible(boss_boma);
         note_acquired(entry, boss_boma, (*slot_ids)[entry]);
@@ -785,11 +702,6 @@ pub unsafe fn overlay_kiila_darz_entry(boss_boma: *mut BattleObjectModuleAccesso
         false,
         false,
     );
-}
-
-#[inline(always)]
-pub fn hidden_kiila_darz_cpu_is_quarantined(active: bool, status: i32) -> bool {
-    active && status == *ITEM_STATUS_KIND_NONE
 }
 
 #[inline(always)]
@@ -1063,183 +975,6 @@ pub unsafe fn quarantine_kiila_darz_wait_with_entry(
     }
 }
 
-#[inline(always)]
-pub unsafe fn hidden_cpu_snapshot(hidden_cpu_id: u32) -> (bool, i32) {
-    if hidden_cpu_id == 0 || !sv_battle_object::is_active(hidden_cpu_id) {
-        return (false, i32::MIN);
-    }
-    let hidden_cpu_boma = sv_battle_object::module_accessor(hidden_cpu_id);
-    if hidden_cpu_boma.is_null() {
-        return (false, i32::MIN);
-    }
-    (true, StatusModule::status_kind(hidden_cpu_boma))
-}
-
-#[inline(always)]
-pub unsafe fn manager_snapshot(manager_id: u32) -> (u32, bool, i32) {
-    if manager_id == 0 || !sv_battle_object::is_active(manager_id) {
-        return (0, false, -1);
-    }
-    let manager_boma = sv_battle_object::module_accessor(manager_id);
-    if manager_boma.is_null() {
-        return (0, false, -1);
-    }
-    (manager_id, true, StatusModule::status_kind(manager_boma))
-}
-
-/// Detach the Dracula2 helper produced by `throw_item` and park it in
-/// `ITEM_STATUS_KIND_NONE` before the manager or real boss is acquired.
-/// Returns false unless the helper is still active and the NONE status lands
-/// synchronously.
-#[inline(always)]
-pub unsafe fn quarantine_hidden_kiila_darz_cpu_before_ready_go(
-    host: *mut BattleObjectModuleAccessor,
-    hidden_cpu_id: u32,
-) -> bool {
-    if host.is_null() || hidden_cpu_id == 0 || !sv_battle_object::is_active(hidden_cpu_id) {
-        return false;
-    }
-    release_tracked_item_from_host(host, hidden_cpu_id);
-    if !sv_battle_object::is_active(hidden_cpu_id) {
-        return false;
-    }
-    let hidden_cpu_boma = sv_battle_object::module_accessor(hidden_cpu_id);
-    if hidden_cpu_boma.is_null() {
-        return false;
-    }
-    ModelModule::set_scale(hidden_cpu_boma, HIDDEN_HOST_SCALE);
-    maintain_nonbattle_boss_presentation(hidden_cpu_boma);
-    WorkModule::set_float(hidden_cpu_boma, 0.0, *ITEM_INSTANCE_WORK_FLOAT_LEVEL);
-    WorkModule::set_float(hidden_cpu_boma, 0.0, *ITEM_INSTANCE_WORK_FLOAT_STRENGTH);
-    WorkModule::set_float(hidden_cpu_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP_MAX);
-    WorkModule::set_float(hidden_cpu_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
-    WorkModule::on_flag(
-        hidden_cpu_boma,
-        *ITEM_INSTANCE_WORK_FLAG_IGNORE_DELETE_BY_STAGE,
-    );
-    WorkModule::on_flag(
-        hidden_cpu_boma,
-        *ITEM_INSTANCE_WORK_FLAG_DISABLE_AUTO_GRAVITY_MOVE,
-    );
-    pin_item_to_host(host, hidden_cpu_boma);
-    if StatusModule::status_kind(hidden_cpu_boma) != *ITEM_STATUS_KIND_NONE {
-        StatusModule::change_status_force(hidden_cpu_boma, *ITEM_STATUS_KIND_NONE, false);
-    }
-    if !sv_battle_object::is_active(hidden_cpu_id) {
-        return false;
-    }
-    hidden_kiila_darz_cpu_is_quarantined(true, StatusModule::status_kind(hidden_cpu_boma))
-}
-
-#[inline(always)]
-pub unsafe fn log_kiila_darz_pre_go(
-    boss: &str,
-    entry: usize,
-    host: *mut BattleObjectModuleAccessor,
-    boss_boma: *mut BattleObjectModuleAccessor,
-    hidden_cpu_id: u32,
-    manager_id: u32,
-    tick: KiilaDarzStagedIntroTick,
-    ready_go: bool,
-) {
-    if !crate::debug::enabled() || boss_boma.is_null() {
-        return;
-    }
-    let entry = entry.min(7);
-    let status = StatusModule::status_kind(boss_boma);
-    let motion = MotionModule::motion_kind(boss_boma);
-    let motion_frame = MotionModule::frame(boss_boma);
-    let motion_end_frame = MotionModule::end_frame(boss_boma);
-    let (hidden_cpu_active, hidden_cpu_status) = hidden_cpu_snapshot(hidden_cpu_id);
-    let hidden_cpu_quarantined =
-        hidden_kiila_darz_cpu_is_quarantined(hidden_cpu_active, hidden_cpu_status);
-    let (manager_id, manager_active, manager_status) = manager_snapshot(manager_id);
-    let have_item = !host.is_null() && ItemModule::is_have_item(host, 0);
-    let kind = smash::app::utility::get_kind(&mut *boss_boma);
-    let variation = WorkModule::get_int(boss_boma, *ITEM_INSTANCE_WORK_INT_VARIATION);
-    let staged_trait_flag = WorkModule::get_int(boss_boma, *ITEM_INSTANCE_WORK_INT_TRAIT_FLAG);
-    let acquired_trait_flag = pre_go_acquired_trait_flag(entry, staged_trait_flag);
-    let boss_trait_present = item_trait_has_boss(staged_trait_flag);
-    let signature = (status as u32 as u64)
-        ^ motion.rotate_left(8)
-        ^ ((motion_frame as i32) as u64).rotate_left(16)
-        ^ ((tick.frame as i32) as u64).rotate_left(24)
-        ^ (hidden_cpu_status as u32 as u64).rotate_left(32)
-        ^ (manager_status as u32 as u64).rotate_left(40)
-        ^ (hidden_cpu_quarantined as u64).rotate_left(48)
-        ^ (manager_active as u64).rotate_left(49)
-        ^ (have_item as u64).rotate_left(50)
-        ^ (tick.status_force_performed as u64).rotate_left(51)
-        ^ (tick.motion_restore_performed as u64).rotate_left(52)
-        ^ (tick.intro_completed as u64).rotate_left(53)
-        ^ (ready_go as u64).rotate_left(54)
-        ^ (kind as u32 as u64).rotate_left(4)
-        ^ (variation as u32 as u64).rotate_left(12)
-        ^ (staged_trait_flag as u32 as u64).rotate_left(20)
-        ^ (acquired_trait_flag as u32 as u64).rotate_left(28)
-        ^ (boss_trait_present as u64).rotate_left(55);
-    if LAST_PRE_GO_SIGNATURE[entry] == signature {
-        return;
-    }
-    LAST_PRE_GO_SIGNATURE[entry] = signature;
-    if boss == "dharkon" {
-        crate::boss_log!(
-            "[PB][KiilaDarzPreGo] boss={} entry={} hidden_cpu_id=0x{:x} hidden_cpu_active={} hidden_cpu_status={} hidden_cpu_quarantined={} manager_id=0x{:x} manager_active={} manager_status={} boss_kind={} variation={} acquired_trait_flag={} staged_trait_flag={} boss_trait_present={} trait_flag={} boss_status={} motion=0x{:x} actual_motion_frame={:.2} motion_end_frame={:.2} staged_intro_frame={:.2} status_force_performed={} motion_restore_performed={} intro_completed={} have_item={} ready_go={}",
-            boss,
-            entry,
-            hidden_cpu_id,
-            hidden_cpu_active,
-            hidden_cpu_status,
-            hidden_cpu_quarantined,
-            manager_id,
-            manager_active,
-            manager_status,
-            kind,
-            variation,
-            acquired_trait_flag,
-            staged_trait_flag,
-            boss_trait_present,
-            staged_trait_flag,
-            status,
-            motion,
-            motion_frame,
-            motion_end_frame,
-            tick.frame,
-            tick.status_force_performed,
-            tick.motion_restore_performed,
-            tick.intro_completed,
-            have_item,
-            ready_go
-        );
-        return;
-    }
-    crate::boss_log!(
-        "[PB][KiilaDarzPreGo] boss={} entry={} hidden_cpu_id=0x{:x} hidden_cpu_active={} hidden_cpu_status={} hidden_cpu_quarantined={} manager_id=0x{:x} manager_active={} manager_status={} boss_kind={} variation={} trait_flag={} boss_status={} motion=0x{:x} actual_motion_frame={:.2} motion_end_frame={:.2} staged_intro_frame={:.2} status_force_performed={} motion_restore_performed={} intro_completed={} have_item={} ready_go={}",
-        boss,
-        entry,
-        hidden_cpu_id,
-        hidden_cpu_active,
-        hidden_cpu_status,
-        hidden_cpu_quarantined,
-        manager_id,
-        manager_active,
-        manager_status,
-        kind,
-        variation,
-        staged_trait_flag,
-        status,
-        motion,
-        motion_frame,
-        motion_end_frame,
-        tick.frame,
-        tick.status_force_performed,
-        tick.motion_restore_performed,
-        tick.intro_completed,
-        have_item,
-        ready_go
-    );
-}
-
 /// First post-GO fighter-frame breadcrumb. Call before any mutation.
 /// If this line never appears after a crash, native GO died before our callback.
 #[inline(always)]
@@ -1407,6 +1142,12 @@ pub unsafe fn credit_boss_attacker(host: *mut BattleObjectModuleAccessor) {
             continue;
         }
         let attacker = item_damage_attacker_id(item);
+        if SUDDEN_DEATH[entry.min(7)].0 == 2
+            && attacker != NO_ATTACKER
+            && attacker != (*host).battle_object_id
+        {
+            SUDDEN_DEATH_HIT[entry.min(7)] = true;
+        }
         if attacker == (*host).battle_object_id || !sv_battle_object::is_active(attacker) {
             continue;
         }
@@ -1423,6 +1164,52 @@ pub unsafe fn credit_boss_attacker(host: *mut BattleObjectModuleAccessor) {
 }
 
 static mut CREDITED_ATTACKER: [u32; 8] = [0; 8];
+
+/// What an item that was never hit reports as its attacker.
+const NO_ATTACKER: u32 = 0x5000_0000;
+
+/// Sudden Death per entry: 0 off, 1 restarted (frames since GO), 2 on, 3 the boss was hit.
+static mut SUDDEN_DEATH: [(u8, u16); 8] = [(0, 0); 8];
+static mut SUDDEN_DEATH_HIT: [bool; 8] = [false; 8];
+
+/// Call once per new round. Sudden Death restarts the match with every fighter at 300%, and the
+/// boss items it brings back register hits but never lose HP (13.0.5), so two bosses fought on
+/// at full HP for good.
+pub unsafe fn start_round(entry: usize, host: *mut BattleObjectModuleAccessor, retry: bool) {
+    let e = entry.min(7);
+    let sudden_death =
+        retry && DamageModule::damage(host, 0) > 0.0 && !smash::app::FighterUtil::is_hp_mode(host);
+    SUDDEN_DEATH[e] = (sudden_death as u8, 0);
+    SUDDEN_DEATH_HIT[e] = false;
+    if sudden_death {
+        // The old items are gone; a new one has no attacker until it is hit.
+        (*(&raw mut ACQUIRED))[e] = [(0, 0); 4];
+    }
+}
+
+pub unsafe fn in_sudden_death(entry: usize) -> bool {
+    SUDDEN_DEATH[entry.min(7)].0 != 0
+}
+
+/// Like a fighter at 300%: in Sudden Death the boss is left a tenth of its HP (`cap`) and the
+/// first hit on it ends it. Call every frame with the boss's HP while its item is out.
+pub unsafe fn sudden_death(entry: usize, host: *mut BattleObjectModuleAccessor, cap: Option<f32>) {
+    let e = entry.min(7);
+    let Some(cap) = cap else { return };
+    let damage = DamageModule::damage(host, 0);
+    match SUDDEN_DEATH[e] {
+        // The boss wipes its host's damage while it sets itself up after GO.
+        (1, frames) if smash::app::sv_information::is_ready_go() => {
+            SUDDEN_DEATH[e] = if frames < 30 { (1, frames + 1) } else { (2, 0) };
+        }
+        (2, _) if SUDDEN_DEATH_HIT[e] => {
+            SUDDEN_DEATH[e].0 = 3;
+            DamageModule::add_damage(host, cap - damage + 1.0, 0);
+        }
+        (2, _) if damage < cap * 0.9 => DamageModule::add_damage(host, cap * 0.9 - damage, 0),
+        _ => {}
+    }
+}
 
 #[inline(always)]
 pub unsafe fn clear_owned_boss_item_slot(
@@ -1834,6 +1621,81 @@ pub unsafe fn restore_plain_mario_visuals(module_accessor: *mut BattleObjectModu
     clear_boss_mario_host_latch(entry_id(module_accessor).min(7));
 }
 
+/// The boss item each entry asked to die whose death has not started yet (0: none).
+static mut DYING: [u32; 8] = [0; 8];
+
+pub unsafe fn forget_death(entry: usize) {
+    DYING[entry.min(7)] = 0;
+}
+
+pub unsafe fn request_death(entry: usize, boss: *mut BattleObjectModuleAccessor) {
+    DYING[entry.min(7)] = (*boss).battle_object_id;
+    StatusModule::change_status_request_from_script(boss, *ITEM_STATUS_KIND_DEAD, true);
+}
+
+/// A death asked for by `request_death` that has not started yet. Until it has, the boss's
+/// animation frame is its last move's: past a boss's end-of-death mark in a long move, its death
+/// ended at once, before it began (P1 Marx in Stamina, 13.0.5).
+pub unsafe fn death_pending(entry: usize) -> bool {
+    DYING[entry.min(7)] != 0
+}
+
+const fn death_started(status: i32, previous: i32, dead: i32, standby: i32) -> bool {
+    status == dead || previous == dead || status == standby
+}
+
+/// A boss's own AI or script can pick its next move in the very frame it dies, and that wins:
+/// ask again until the death starts, and only until then, as Marx and Rathalos leave DEAD for
+/// later stages of their own.
+pub unsafe fn insist_on_death(entry: usize) {
+    let id = DYING[entry.min(7)];
+    if id == 0 {
+        return;
+    }
+    if smash::app::sv_battle_object::is_active(id) {
+        let boss = smash::app::sv_battle_object::module_accessor(id);
+        let (dead, standby) = (*ITEM_STATUS_KIND_DEAD, *ITEM_STATUS_KIND_STANDBY);
+        let status = StatusModule::status_kind(boss);
+        if !death_started(status, StatusModule::prev_status_kind(boss, 0), dead, standby) {
+            StatusModule::change_status_request_from_script(boss, *ITEM_STATUS_KIND_DEAD, true);
+            return;
+        }
+    }
+    forget_death(entry);
+}
+
+/// Stamina with `BOSS_RESPAWN`: a boss dies by the game's own knockout of its host, which takes
+/// the stock and brings the host back at once, while the boss is still dying (13.0.5). Hold the
+/// host in STANDBY until the boss's death ends (`dying`), as in Stock; true while holding.
+pub unsafe fn hold_for_dying_boss(host: *mut BattleObjectModuleAccessor, dying: bool) -> bool {
+    if !dying || !smash::app::FighterUtil::is_hp_mode(host) || !crate::config::boss_respawn() {
+        return false;
+    }
+    StatusModule::change_status_request_from_script(host, *FIGHTER_STATUS_KIND_STANDBY, true);
+    true
+}
+
+/// The status that ends a boss host's life. In Training, and for a host held after a Stamina
+/// knockout (see `hold_for_dying_boss`), it goes straight to its respawn, with the damage wiped
+/// as DEAD would: in Training a CPU sent to DEAD is removed for good (a plain CPU too), and
+/// Galeem or Dharkon stays in STANDBY while the other is alive (13.0.5). `heal` can't wipe it:
+/// the host's damage can pass the 999% that `damage` reports.
+pub unsafe fn host_death(host: *mut BattleObjectModuleAccessor) -> i32 {
+    let status = StatusModule::status_kind(host);
+    let stamina = smash::app::FighterUtil::is_hp_mode(host) && crate::config::boss_respawn();
+    // In Stamina the game's own knockout already took the stock: DEAD again takes another.
+    if stamina && status == *FIGHTER_STATUS_KIND_DEAD {
+        return *FIGHTER_STATUS_KIND_STANDBY;
+    }
+    if smash::app::smashball::is_training_mode()
+        || (stamina && status == *FIGHTER_STATUS_KIND_STANDBY)
+    {
+        DamageModule::init_damage(host, 0.0);
+        return *FIGHTER_STATUS_KIND_REBIRTH;
+    }
+    *FIGHTER_STATUS_KIND_DEAD
+}
+
 #[inline(always)]
 pub unsafe fn request_hidden_host_stock_drain(
     module_accessor: *mut BattleObjectModuleAccessor,
@@ -1857,7 +1719,7 @@ pub unsafe fn request_hidden_host_stock_drain(
     {
         StatusModule::change_status_request_from_script(
             module_accessor,
-            *FIGHTER_STATUS_KIND_DEAD,
+            host_death(module_accessor),
             true,
         );
         suppress_boss_mario_death_voice(module_accessor);
@@ -1867,26 +1729,75 @@ pub unsafe fn request_hidden_host_stock_drain(
     }
 }
 
+/// The entry's stock counter, if it reads back the engine's own count.
+/// `FighterInformation::stock_count` is `ldr x8,[x0,#8]; ldr w0,[x8,#0xd8]`.
+unsafe fn stock_field(fighter_manager: *mut FighterManager, entry_id: usize) -> Option<*mut u32> {
+    if fighter_manager.is_null()
+        || (smash::app::lua_bind::FighterManager::get_fighter_entry(fighter_manager, FighterEntryID(entry_id as i32))
+            as *const u8)
+            .is_null()
+    {
+        return None;
+    }
+    let info = fighter_information_entry(fighter_manager, entry_id);
+    if info.is_null() {
+        return None;
+    }
+    let data = *((info as *const u8).add(8) as *const *mut u8);
+    if data.is_null() {
+        return None;
+    }
+    let stock = data.add(0xD8) as *mut u32;
+    (u64::from(*stock) == FighterInformation::stock_count(info)).then_some(stock)
+}
+
 /// Make the next DEAD the hidden host's last one.
 ///
 /// Hardware 2026-12-06 (13.0.5): while the light/dark partner is alive the
 /// engine never rebirths a dead Galeem/Dharkon host out of STANDBY, so draining
 /// one stock per life never reaches zero and the match cannot end.
-/// `FighterInformation::stock_count` is `ldr x8,[x0,#8]; ldr w0,[x8,#0xd8]`;
-/// the write only happens when that field reads back the engine's own count.
+/// With `BOSS_RESPAWN` they keep their stocks: on 2026-12-17 (13.0.5) both were
+/// reborn, alone, together and as one team, and the match ended after the last.
 pub unsafe fn spend_hidden_host_spare_stocks(fighter_manager: *mut FighterManager, entry_id: usize) {
-    let info = fighter_information_entry(fighter_manager, entry_id);
-    if info.is_null() {
+    if crate::config::CONFIG.options.boss_respawn.unwrap_or(false) {
         return;
     }
-    let data = *((info as *const u8).add(8) as *const *mut u8);
-    if data.is_null() {
-        return;
-    }
-    let stock = data.add(0xD8) as *mut u32;
-    let native = FighterInformation::stock_count(info);
-    if u64::from(*stock) == native && native > 1 {
+    if let Some(stock) = stock_field(fighter_manager, entry_id).filter(|&stock| *stock > 1) {
         *stock = 1;
+    }
+}
+
+/// In a Team Battle a fighter that is out takes a stock from a teammate. A dead boss stays
+/// dead, so it would keep that stock and the match could never end: give it back.
+pub unsafe fn return_shared_stock(host: *mut BattleObjectModuleAccessor) {
+    static mut OUT: [bool; 8] = [false; 8];
+    static mut SEEN: [[u32; 8]; 8] = [[0; 8]; 8];
+    let (manager, entry) = (fighter_manager(), entry_id(host));
+    if entry >= 8 || !smash::app::sv_information::is_ready_go() || crate::config::CONFIG.options.boss_respawn.unwrap_or(false) {
+        if entry < 8 {
+            OUT[entry] = false;
+        }
+        return;
+    }
+    let Some(mine) = stock_field(manager, entry) else {
+        return;
+    };
+    if *mine == 0 {
+        OUT[entry] = true;
+    } else if OUT[entry] {
+        *mine = 0;
+        // The teammate whose count just fell (by two if it also died this frame).
+        let donor = (0..8)
+            .filter(|&e| e != entry && host_team(e) == host_team(entry))
+            .filter_map(|e| Some((stock_field(manager, e)?, SEEN[entry][e])))
+            .filter(|&(stock, seen)| *stock < seen)
+            .max_by_key(|&(stock, seen)| seen - *stock);
+        if let Some((stock, _)) = donor {
+            *stock += 1;
+        }
+    }
+    for e in 0..8 {
+        SEEN[entry][e] = stock_field(manager, e).map_or(0, |stock| *stock);
     }
 }
 
@@ -1963,7 +1874,61 @@ pub fn flying_boss_safe_box(
         range_y.abs()
     };
     let (bottom, top) = flying_boss_hover_band(vertical_extent);
+    let (_, _, live_bottom, live_top) = live_dead_range_box(range_x, range_y, range_z, range_w);
+    let (bottom, top) = band_within(bottom, top, live_bottom, live_top);
     (left, right, bottom, top)
+}
+
+/// How far inside the live dead range a boss is kept.
+const DEAD_RANGE_MARGIN: f32 = 40.0;
+
+fn live_dead_range_box(range_x: f32, range_y: f32, range_z: f32, range_w: f32) -> (f32, f32, f32, f32) {
+    let m = DEAD_RANGE_MARGIN;
+    flying_boss_travel_box(range_x, range_y, range_z, range_w, m, m, m)
+}
+
+/// `lo..hi` cut to `live_lo..live_hi`, or the live band once they no longer overlap.
+fn band_within(lo: f32, hi: f32, live_lo: f32, live_hi: f32) -> (f32, f32) {
+    let (cut_lo, cut_hi) = (lo.max(live_lo), hi.min(live_hi));
+    if cut_lo <= cut_hi { (cut_lo, cut_hi) } else { (live_lo, live_hi) }
+}
+
+/// The 3.0.3 boss box (`±|dead_range.x|` inset 100, `-|dead_range.y| + 160` to
+/// `|dead_range.y| - 100`, read as symmetric extents) kept inside the live dead range.
+/// A scrolling stage carries that range away from the origin; past the old box the
+/// live range is used, so the boss travels with the stage. Left, right, bottom, top.
+pub fn dead_range_clamp_box(range_x: f32, range_y: f32, range_z: f32, range_w: f32) -> (f32, f32, f32, f32) {
+    let (live_left, live_right, live_bottom, live_top) = live_dead_range_box(range_x, range_y, range_z, range_w);
+    let (x, y) = (range_x.abs(), range_y.abs());
+    let (left, right) = band_within(-x + 100.0, x - 100.0, live_left, live_right);
+    let (bottom, top) = band_within(-y + 160.0, y - 100.0, live_bottom, live_top);
+    (left, right, bottom, top)
+}
+
+/// Hidden host onto its boss (`lift` above it), both inside `dead_range_clamp_box`;
+/// a player's boss that left the box is pulled back with the host.
+pub unsafe fn keep_boss_in_dead_range(
+    range: Vector4f,
+    module_accessor: *mut BattleObjectModuleAccessor,
+    boss_boma: *mut BattleObjectModuleAccessor,
+    pull_boss: bool,
+    lift: f32,
+) {
+    if module_accessor.is_null() || boss_boma.is_null() {
+        return;
+    }
+    let (x, y, z) = (PostureModule::pos_x(boss_boma), PostureModule::pos_y(boss_boma), PostureModule::pos_z(boss_boma));
+    let (left, right, bottom, top) = dead_range_clamp_box(range.x, range.y, range.z, range.w);
+    let (safe_x, safe_y) = clamp_point_to_box(x, y, left, right, bottom, top);
+    if safe_x == x && safe_y == y {
+        PostureModule::set_pos(module_accessor, &Vector3f { x, y: y + lift, z });
+        return;
+    }
+    let safe = Vector3f { x: safe_x, y: safe_y, z };
+    PostureModule::set_pos(module_accessor, &safe);
+    if pull_boss {
+        PostureModule::set_pos(boss_boma, &safe);
+    }
 }
 
 #[inline(always)]
@@ -2017,6 +1982,10 @@ pub unsafe fn clamp_flying_boss_floor(
     clearance: f32,
 ) {
     if module_accessor.is_null() || boss_boma.is_null() {
+        return;
+    }
+    // The AI flies to spots under a platform: held above it, it never arrives and hovers forever.
+    if is_operation_cpu_entry(fighter_manager(), entry_id(module_accessor)) {
         return;
     }
     let boss_pos = Vector3f {
@@ -2096,6 +2065,17 @@ pub fn is_classic_staffroll_stage(stage_id: i32) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_lost_death_is_asked_for_again_only_until_it_starts() {
+        let (dead, standby) = (64, 0);
+        let started = |status, previous| super::death_started(status, previous, dead, standby);
+        assert!(!started(54, 76)); // its AI picked another move in the frame it died
+        assert!(started(64, 54));
+        assert!(started(94, 64)); // Marx's later death stages
+        assert!(started(123, 64)); // Rathalos's
+        assert!(started(standby, 67)); // already put away
+    }
+
+    #[test]
     fn acquired_items_keep_the_newest_first_without_repeats() {
         let ring = super::push_newest([(0, 0); 4], (1, 352));
         let ring = super::push_newest(ring, (2, 361));
@@ -2110,8 +2090,8 @@ mod tests {
     }
 
     use super::{
-        boss_mario_host_audio_decision, flying_boss_hover_band, flying_boss_safe_box,
-        flying_boss_travel_box, generic_item_status_name, hidden_kiila_darz_cpu_is_quarantined,
+        boss_mario_host_audio_decision, dead_range_clamp_box, flying_boss_hover_band, flying_boss_safe_box,
+        flying_boss_travel_box, generic_item_status_name,
         is_boss_preview_stage, is_classic_staffroll_stage, is_kiila_darz_first_attack_status,
         is_mario_death_audio_status, is_world_of_light_boss_preview_stage, item_trait_has_boss,
         scale_is_hidden_host, should_discard_tracked_boss, should_force_generic_wait,
@@ -2143,125 +2123,18 @@ mod tests {
     }
 
     #[test]
-    fn missing_decoy_uses_a_free_slot_and_retries_without_displacing_the_boss() {
-        use std::cell::Cell;
-
-        let main = *FIGHTER_HAVE_ITEM_WORK_MAIN;
-        let temp = *FIGHTER_HAVE_ITEM_WORK_TEMPORARY;
-        for boss in [*ITEM_KIND_KIILA, *ITEM_KIND_DARZ] {
-            let decoy = *ITEM_KIND_DRACULA2;
-            let slots = Cell::new([Some(boss), Some(*ITEM_KIND_BEAMSWORD)]);
-            let spawn_attempts = Cell::new(0);
-            let repair = |allow_spawn| {
-                super::claim_light_dark_decoy(
-                    || [main, temp].into_iter().zip(slots.get())
-                        .find_map(|(slot, kind)| (kind == Some(decoy)).then_some((slot, decoy))),
-                    |slot| slots.get()[usize::from(slot == temp)].is_some(),
-                    |slot| {
-                        assert_eq!(slot, temp, "the main slot contains the live boss");
-                        spawn_attempts.set(spawn_attempts.get() + 1);
-                        if allow_spawn {
-                            slots.set([slots.get()[0], Some(decoy)]);
-                        }
-                    },
-                )
-            };
-
-            assert_eq!(repair(true), None);
-            assert_eq!(spawn_attempts.get(), 0);
-            assert_eq!(slots.get(), [Some(boss), Some(*ITEM_KIND_BEAMSWORD)]);
-            slots.set([Some(boss), None]);
-            assert_eq!(repair(false), None); // Native creation can fail for a frame.
-            assert_eq!(repair(true), Some((temp, decoy)));
-            assert_eq!(repair(true), Some((temp, decoy))); // Reuse, don't duplicate.
-            assert_eq!(spawn_attempts.get(), 2);
-            assert_eq!(slots.get()[0], Some(boss));
-        }
-    }
-
-    #[test]
-    fn decoy_spawn_checks_the_returned_slot_before_throwing() {
-        use std::cell::Cell;
-
-        let main = *FIGHTER_HAVE_ITEM_WORK_MAIN;
-        let temp = *FIGHTER_HAVE_ITEM_WORK_TEMPORARY;
-        let held = Cell::new(None);
-        assert_eq!(
-            super::claim_light_dark_decoy(|| held.get(), |_| false, |slot| {
-                assert_eq!(slot, main);
-                held.set(Some((temp, 123)));
-            }),
-            None
-        );
-    }
-
-    #[test]
-    fn either_live_light_dark_boss_keeps_running_when_only_the_decoy_is_missing() {
-        for (source, kind) in [
-            (include_str!("galeem/mod.rs"), "ITEM_KIND_KIILA"),
-            (include_str!("dharkon/mod.rs"), "ITEM_KIND_DARZ"),
-        ] {
-            let recovery = source.split_once("_after_item_wipe(").unwrap().1;
-            let before_rebuild = recovery.split_once("boss_helpers::recover_light_dark_decoy(").unwrap().0;
-            let live = before_rebuild.split_once("if boss_helpers::tracked_item_by_kind(").unwrap().1;
-            assert!(live.contains(&format!("&raw const BOSS_ID, entry, *{kind}")));
-            assert!(live.contains("repair_missing_light_dark_decoy("));
-            assert!(live.contains("return Some(());"));
-            assert!(!live.contains('?'), "a helper failure must not skip the gameplay update");
-        }
-    }
-
-    #[test]
-    fn light_dark_recovery_reuses_the_tracked_decoy_before_spawning() {
-        // Native handles cannot be constructed in a host test. Check the actual recovery branches.
-        let recovery = include_str!("boss_helpers.rs")
-            .split_once("pub unsafe fn recover_light_dark_decoy(")
-            .unwrap()
-            .1
-            .split_once("\n}")
-            .unwrap()
-            .0;
-        let (reuse, missing) = recovery.split_once("None => {").unwrap();
-        assert!(reuse.contains("tracked_item_by_kind(ids, entry, kind)"));
-        assert!(reuse.contains("Some(decoy) => decoy"));
-        assert!(!reuse.contains("acquire_boss_item("));
-        assert!(missing
-            .split_once("\n        }")
-            .unwrap()
-            .0
-            .contains("acquire_boss_item(host, ids, kind)?"));
-        for caller in [
-            include_str!("galeem/mod.rs"),
-            include_str!("dharkon/mod.rs"),
-        ] {
-            let recovery = caller
-                .split_once("_after_item_wipe(")
-                .unwrap()
-                .1
-                .split_once("\n}")
-                .unwrap()
-                .0;
-            assert!(recovery.contains(
-                "recover_light_dark_decoy(module_accessor, &raw mut HIDDEN_CPU, entry)?"
-            ));
-            assert!(!recovery.contains("ItemModule::have_item("));
-        }
-    }
-
-    #[test]
     fn failed_acquisition_clears_stale_tracking_and_a_later_retry_can_succeed() {
         let handle = std::ptr::NonNull::dangling().as_ptr();
         for candidate in [
             None,
             Some((0, 0, handle)),
             Some((0, 23, std::ptr::null_mut())),
-            Some((0, 7, handle)), // only the excluded decoy was found
         ] {
             let mut id = 99;
-            assert!(super::record_acquired_boss(&mut id, candidate, 7).is_none());
+            assert!(super::record_acquired_boss(&mut id, candidate).is_none());
             assert_eq!(id, 0);
             assert_eq!(
-                super::record_acquired_boss(&mut id, Some((1, 23, handle)), 7),
+                super::record_acquired_boss(&mut id, Some((1, 23, handle))),
                 Some(handle)
             );
             assert_eq!(id, 23);
@@ -2429,23 +2302,17 @@ mod tests {
         assert_eq!(symmetric, (-140.0, 140.0, -20.0, 80.0));
     }
 
-    fn hidden_cpu_quarantine_requires_active_none() {
-        assert!(hidden_kiila_darz_cpu_is_quarantined(
-            true,
-            *ITEM_STATUS_KIND_NONE
-        ));
-        assert!(!hidden_kiila_darz_cpu_is_quarantined(
-            true,
-            *ITEM_STATUS_KIND_THROW
-        ));
-        assert!(!hidden_kiila_darz_cpu_is_quarantined(
-            false,
-            *ITEM_STATUS_KIND_NONE
-        ));
-        assert!(!hidden_kiila_darz_cpu_is_quarantined(
-            true,
-            *ITEM_STATUS_KIND_WAIT
-        ));
+    #[test]
+    fn boss_box_follows_a_scrolled_dead_range_and_keeps_battlefield() {
+        // Battlefield: the 3.0.3 box already sits inside the live range.
+        assert_eq!(dead_range_clamp_box(-240.0, 240.0, 192.0, -140.0), (-140.0, 140.0, -80.0, 140.0));
+        assert_eq!(dead_range_clamp_box(240.0, 180.0, 0.0, 0.0), (-140.0, 140.0, -20.0, 80.0));
+        // Camera carried 500 up: the boss rides with it instead of under the old top.
+        assert_eq!(dead_range_clamp_box(-240.0, 240.0, 692.0, 360.0), (-140.0, 140.0, 400.0, 652.0));
+        // Carried right past the old box.
+        assert_eq!(dead_range_clamp_box(60.0, 540.0, 192.0, -140.0), (100.0, 500.0, -100.0, 152.0));
+        // Flying bosses hover inside the scrolled range too.
+        assert_eq!(flying_boss_safe_box(-240.0, 240.0, 692.0, 360.0, 100.0), (-140.0, 140.0, 400.0, 592.0));
     }
 
     #[test]

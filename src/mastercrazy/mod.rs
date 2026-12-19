@@ -32,6 +32,7 @@ static mut FINDER: bool = false;
 static mut MASTER_FINDER_ACTIVE: bool = false;
 static mut CRAZY_FINDER_ACTIVE: bool = false;
 static mut FINDER_SYNC_FRAMES: i32 = 0;
+static mut FINDER_SOLO_FRAMES: u32 = 0;
 static mut FINDER_CAMERA_APPLIED: bool = false;
 static mut FINDER_DEAD_RANGE_APPLIED: bool = false;
 static mut FINDER_BASE_RANGE_CAPTURED: bool = false;
@@ -45,6 +46,29 @@ static mut FINDER_BASE_RANGE: Vector4f = Vector4f {
     z: 0.0,
     w: 0.0,
 };
+static mut FINDER_BASE_CAMERA: Vector4f = Vector4f {
+    x: 0.0,
+    y: 0.0,
+    z: 0.0,
+    w: 0.0,
+};
+/// The stage's range on the last frame of a running Finder.
+static mut FINDER_LAST_RANGE: Vector4f = Vector4f {
+    x: 0.0,
+    y: 0.0,
+    z: 0.0,
+    w: 0.0,
+};
+/// The stage a finished Finder left small, until Crazy Hand's own timer brings it back.
+static mut FINDER_SHRUNK: Option<FinderShrink> = None;
+
+#[derive(Copy, Clone)]
+struct FinderShrink {
+    crazy_entry: usize,
+    shrunk_range: Vector4f,
+    base_range: Vector4f,
+    base_camera: Vector4f,
+}
 static mut CONTROL_SPEED_MUL: f32 = 2.0;
 static mut CONTROL_SPEED_MUL_2: f32 = 0.05;
 
@@ -97,19 +121,60 @@ static mut CRAZY_FIRE_CHARIOT_THUMB_LATCH: [bool; 8] = [false; 8];
 // normal CPU recovery/status correction code from changing one hand while the
 // other hand is in the synchronized native move, then restores each item's
 // prior owner flag when the window closes.
-// shortcut: one compound pair at a time; use per-pair authority if simultaneous pairs are needed.
-static mut HAND_TEAM_AUTHORITY_ACTIVE: bool = false;
-static mut HAND_TEAM_ACTION: i32 = 0;
-static mut HAND_TEAM_INITIATOR_ENTRY: usize = usize::MAX;
-static mut HAND_TEAM_MASTER_ENTRY: usize = usize::MAX;
-static mut HAND_TEAM_CRAZY_ENTRY: usize = usize::MAX;
-static mut HAND_TEAM_MASTER_ID: u32 = 0;
-static mut HAND_TEAM_CRAZY_ID: u32 = 0;
-static mut HAND_TEAM_MASTER_PLAYER_WAS_SET: bool = false;
-static mut HAND_TEAM_CRAZY_PLAYER_WAS_SET: bool = false;
-static mut HAND_TEAM_REQUESTED_MASTER_STATUS: i32 = -1;
-static mut HAND_TEAM_REQUESTED_CRAZY_STATUS: i32 = -1;
-static mut HAND_TEAM_LAST_STATUS_SIGNATURE: u64 = u64::MAX;
+// Each pair owns its own window, so two pairs can do team moves at once. The Finder shrinks the
+// whole stage, so only one pair does that one at a time.
+#[derive(Clone, Copy)]
+struct HandTeam {
+    action: i32,
+    initiator_entry: usize,
+    crazy_entry: usize,
+    master_id: u32,
+    crazy_id: u32,
+    master_player_was_set: bool,
+    crazy_player_was_set: bool,
+    last_status_signature: u64,
+    phase: u8,
+    phase_frames: u32,
+    both_waiting_frames: u32,
+    /// Crazy Hand's Lua agent while its partner key points at Master Hand, and the key's old value.
+    partner_agent: usize,
+    partner_original: Option<u64>,
+}
+/// The team moves under way, by Master Hand's entry.
+static mut HAND_TEAMS: [Option<HandTeam>; 8] = [None; 8];
+
+/// Master Hand's entry of the team move this entry's hand is in.
+fn hand_team_of(teams: &[Option<HandTeam>; 8], entry: usize) -> Option<usize> {
+    (0..8).find(|&m| teams[m].is_some_and(|team| m == entry || team.crazy_entry == entry))
+}
+
+unsafe fn in_hand_team(entry: usize) -> bool {
+    hand_team_of(&*(&raw const HAND_TEAMS), entry).is_some()
+}
+
+unsafe fn any_hand_team() -> bool {
+    (*(&raw const HAND_TEAMS)).iter().any(Option::is_some)
+}
+
+unsafe fn hand_boma(id: u32) -> *mut BattleObjectModuleAccessor {
+    if id != 0 && sv_battle_object::is_active(id) {
+        sv_battle_object::module_accessor(id)
+    } else {
+        core::ptr::null_mut()
+    }
+}
+
+// Crazy Hand's Lua partner getter. Vanilla Crazy creates Master and stores its
+// id under this key; here the hands spawn separately, so the key is set only
+// while a team move owns both hands, then restored so Crazy's own AI never
+// starts a compound attack on its own.
+static mut CH_PARTNER_GETTER: usize = 0x37ab10;
+const CH_PARTNER_KEY: u64 = 0xe93e39d19;
+// Crazy Hand's compound-wait status functions. Its AI stores the chosen team move under
+// CH_COMPOUND_STATUS_KEY and enters COMPOUND_ATTACK_WAIT; these read the key, send Master
+// Hand the matching command, and wait for its ready reply before starting the move.
+const CH_COMPOUND_WAIT_FNS: [usize; 2] = [0x368ac0, 0x368c30];
+const CH_COMPOUND_STATUS_KEY: u64 = 0x178c93465f;
 
 // Entrance is separate from the normal paired-attack authority. The native
 // entry2 animation is a short pre-Ready-Go window, so it needs its own
@@ -158,32 +223,6 @@ static mut FINDER_LAST_REQUEST_SIGNATURE: u64 = u64::MAX;
 // avoiding mutable-static references in the formatter, this makes one log
 // line describe a single coherent authority state.
 #[derive(Copy, Clone)]
-struct HandTeamLogSnapshot {
-    action: i32,
-    initiator_entry: usize,
-    master_entry: usize,
-    crazy_entry: usize,
-    master_id: u32,
-    crazy_id: u32,
-    requested_master_status: i32,
-    requested_crazy_status: i32,
-}
-
-#[inline(always)]
-unsafe fn hand_team_log_snapshot() -> HandTeamLogSnapshot {
-    HandTeamLogSnapshot {
-        action: HAND_TEAM_ACTION,
-        initiator_entry: HAND_TEAM_INITIATOR_ENTRY,
-        master_entry: HAND_TEAM_MASTER_ENTRY,
-        crazy_entry: HAND_TEAM_CRAZY_ENTRY,
-        master_id: HAND_TEAM_MASTER_ID,
-        crazy_id: HAND_TEAM_CRAZY_ID,
-        requested_master_status: HAND_TEAM_REQUESTED_MASTER_STATUS,
-        requested_crazy_status: HAND_TEAM_REQUESTED_CRAZY_STATUS,
-    }
-}
-
-#[derive(Copy, Clone)]
 struct HandEntranceLogSnapshot {
     master_entry: usize,
     crazy_entry: usize,
@@ -215,8 +254,19 @@ const HAND_TEAM_ACTION_SCRATCH: i32 = 5;
 const HAND_TEAM_ACTION_FINDER: i32 = 6;
 
 extern "C" {
+    // Reads the stage camera; ignores its argument.
     #[link_name = "\u{1}_ZN3app17sv_camera_manager10dead_rangeEP9lua_State"]
     pub fn dead_range(lua_state: u64) -> smash::phx::Vector4f;
+}
+
+extern "C" {
+    #[link_name = "\u{1}_ZN3app17sv_camera_manager12camera_rangeEv"]
+    fn camera_range() -> Vector4f;
+}
+
+extern "C" {
+    #[link_name = "\u{1}_ZN3app9crazyhand16set_camera_rangeERKN3phx8Vector4fE"]
+    fn crazyhand_set_camera_range(range: *const Vector4f);
 }
 
 extern "C" {
@@ -343,50 +393,9 @@ const MASTER_IRON_BALL_END_TAIL_FRAMES: f32 = 40.0;
 const MASTER_IRON_BALL_TRACK_MAX: usize = 4;
 const MASTER_IRON_BALL_PURGE_DURATION: i32 = 12;
 const CRAZY_KUMO_END_TAIL_FRAMES: f32 = 45.0;
-const FINDER_HAND_SPACING: f32 = 24.0;
-const FINDER_HAND_HEIGHT: f32 = 10.0;
-const FINDER_MASTER_HEIGHT_OFFSET: f32 = 70.0;
 const FINDER_COOLDOWN_DURATION: i32 = 240;
-const HAND_TEAM_BARK_FRAME_EPSILON: f32 = 0.01;
-
-#[inline(always)]
-fn bark_partner_frame_correction(
-    master_frame: f32,
-    crazy_frame: f32,
-    crazy_end_frame: f32,
-) -> Option<f32> {
-    if !master_frame.is_finite()
-        || !crazy_frame.is_finite()
-        || !crazy_end_frame.is_finite()
-        || crazy_end_frame <= 0.0
-    {
-        return None;
-    }
-
-    let target = master_frame.clamp(
-        0.0,
-        (crazy_end_frame - HAND_TEAM_BARK_FRAME_EPSILON).max(0.0),
-    );
-    if (crazy_frame - target).abs() > HAND_TEAM_BARK_FRAME_EPSILON {
-        Some(target)
-    } else {
-        None
-    }
-}
-
-#[inline(always)]
-fn bark_partner_should_finish(
-    paired_bark_active: bool,
-    shared_bark_active: bool,
-    crazy_frame: f32,
-    crazy_end_frame: f32,
-) -> bool {
-    if paired_bark_active {
-        !shared_bark_active
-    } else {
-        crazy_frame >= crazy_end_frame - 10.0
-    }
-}
+// Frames for the handshake: Master Hand flies to its spot before both enter Finder.
+const FINDER_ACTIVATION_TIMEOUT: i32 = 360;
 
 #[inline(always)]
 fn crazy_kumo_y_for_motion_frame(start_y: f32, floor_y: f32, motion_frame: f32) -> f32 {
@@ -516,24 +525,6 @@ unsafe fn current_crazy_boma() -> *mut BattleObjectModuleAccessor {
     core::ptr::null_mut()
 }
 
-unsafe fn hand_host_team(entry: usize) -> Option<u64> {
-    let manager = boss_helpers::fighter_manager();
-    if entry >= 8 || manager.is_null() {
-        return None;
-    }
-    let fighter_entry =
-        FighterManager::get_fighter_entry(manager, smash::app::FighterEntryID(entry as i32))
-            as *mut smash::app::FighterEntry;
-    if fighter_entry.is_null() {
-        return None;
-    }
-    let id = FighterEntry::current_fighter_id(fighter_entry) as u32;
-    if !sv_battle_object::is_active(id) {
-        return None;
-    }
-    let host = sv_battle_object::module_accessor(id);
-    (!host.is_null()).then(|| TeamModule::team_no(host))
-}
 
 fn hand_partner_allowed(
     entry: usize,
@@ -554,8 +545,9 @@ fn hand_partner_allowed(
 
 unsafe fn refresh_hand_partner(host: *mut BattleObjectModuleAccessor, entry: usize, crazy: bool) {
     let team = Some(TeamModule::team_no(host));
-    let active_pair = if HAND_TEAM_AUTHORITY_ACTIVE {
-        Some((HAND_TEAM_MASTER_ENTRY, HAND_TEAM_CRAZY_ENTRY))
+    let teams = &*(&raw const HAND_TEAMS);
+    let active_pair = if let Some(master) = hand_team_of(teams, entry) {
+        teams[master].map(|team| (master, team.crazy_entry))
     } else if HAND_ENTRANCE_AUTHORITY_ACTIVE {
         Some((HAND_ENTRANCE_MASTER_ENTRY, HAND_ENTRANCE_CRAZY_ENTRY))
     } else {
@@ -568,9 +560,10 @@ unsafe fn refresh_hand_partner(host: *mut BattleObjectModuleAccessor, entry: usi
             entry,
             candidate,
             team,
-            hand_host_team(candidate),
+            boss_helpers::host_team(candidate),
             active_pair,
-        ) {
+        ) || (active_pair.is_none() && hand_team_of(teams, candidate).is_some())
+        {
             continue;
         }
         let id = if crazy {
@@ -617,8 +610,8 @@ unsafe fn refresh_hand_partner(host: *mut BattleObjectModuleAccessor, entry: usi
     let crazy_boma = current_crazy_boma();
     MASTER_EXISTS[ENTRY_ID] = !master.is_null() && !MASTER_STATE[ENTRY_ID].dead;
     CRAZY_EXISTS[ENTRY_ID_2] = !crazy_boma.is_null() && !CRAZY_STATE[ENTRY_ID_2].dead;
-    MASTER_TEAM[ENTRY_ID] = hand_host_team(ENTRY_ID).unwrap_or(99);
-    CRAZY_TEAM[ENTRY_ID_2] = hand_host_team(ENTRY_ID_2).unwrap_or(98);
+    MASTER_TEAM[ENTRY_ID] = boss_helpers::host_team(ENTRY_ID).unwrap_or(99);
+    CRAZY_TEAM[ENTRY_ID_2] = boss_helpers::host_team(ENTRY_ID_2).unwrap_or(98);
     MASTER_USABLE[ENTRY_ID] =
         !master.is_null() && finder_ready_status(StatusModule::status_kind(master), true);
     CRAZY_USABLE[ENTRY_ID_2] =
@@ -720,8 +713,8 @@ unsafe fn finder_master_for_crazy(
         && hand_partner_allowed(
             ENTRY_ID,
             crazy_entry,
-            hand_host_team(ENTRY_ID),
-            hand_host_team(crazy_entry),
+            boss_helpers::host_team(ENTRY_ID),
+            boss_helpers::host_team(crazy_entry),
             None,
         )
     {
@@ -778,6 +771,56 @@ fn finder_dead_range_is_valid(range: Vector4f) -> bool {
         && range.z > range.w
 }
 
+/// Same width and height. Scrolling stages move the range, so its position does not count.
+fn same_range_size(a: Vector4f, b: Vector4f) -> bool {
+    ((a.y - a.x) - (b.y - b.x)).abs() < 0.5 && ((a.z - a.w) - (b.z - b.w)).abs() < 0.5
+}
+
+/// What the game's own Finder does when its time is up. The flames around the screen are Crazy Hand's.
+unsafe fn restore_finder_stage(
+    crazy_boma: *mut BattleObjectModuleAccessor,
+    base_range: &Vector4f,
+    base_camera: &Vector4f,
+) {
+    if !crazy_boma.is_null() {
+        EffectModule::kill_kind(crazy_boma, Hash40::new("melee_suddendeath_aura"), false, true);
+    }
+    crazyhand_revert_camera();
+    crazyhand_set_camera_range(base_camera);
+    crazyhand_set_dead_range(base_range);
+}
+
+/// His item stays around idle once his death has played out.
+unsafe fn crazy_hand_is_gone(entry: usize) -> bool {
+    let id = BOSS_ID_2[entry];
+    id == 0
+        || !sv_battle_object::is_active(id)
+        || (CRAZY_STATE[entry].dead
+            && StatusModule::status_kind(sv_battle_object::module_accessor(id)) != *ITEM_STATUS_KIND_DEAD)
+}
+
+/// Crazy Hand counts the shrink down himself. When he is gone before it ends, bring the stage back
+/// for him. Does nothing once he has, or on another stage.
+unsafe fn end_finder_shrink(crazy_entry: usize) {
+    let Some(shrink) = core::ptr::addr_of!(FINDER_SHRUNK).read() else {
+        return;
+    };
+    if shrink.crazy_entry != crazy_entry {
+        return;
+    }
+    FINDER_SHRUNK = None;
+    if same_range_size(dead_range(0), shrink.shrunk_range) {
+        let id = BOSS_ID_2[crazy_entry];
+        let crazy_boma = if id != 0 && sv_battle_object::is_active(id) {
+            sv_battle_object::module_accessor(id)
+        } else {
+            core::ptr::null_mut()
+        };
+        restore_finder_stage(crazy_boma, &shrink.base_range, &shrink.base_camera);
+        crate::boss_log!("[PB][Finder] Crazy Hand left during the shrink; stage restored");
+    }
+}
+
 #[inline(always)]
 unsafe fn clear_finder_runtime(reason: &str) {
     let (master_entry, master_boma) = finder_master_entry_boma();
@@ -798,8 +841,10 @@ unsafe fn clear_finder_runtime(reason: &str) {
     let base = core::ptr::addr_of!(FINDER_BASE_RANGE).read();
     let elapsed_sync_frames = FINDER_SYNC_FRAMES;
 
-    // Native Finder owns the camera/dead-area transition. These calls are the
-    // abort/reset safety net for deaths, scene changes, and failed activation.
+    let base_camera = core::ptr::addr_of!(FINDER_BASE_CAMERA).read();
+    // Once the stage is small, Crazy Hand brings it back himself about ten seconds later. Only an
+    // unfinished shrink, or one without him, is undone here.
+    let crazy_restores = base_captured && !crazy_boma.is_null() && FINDER_DEAD_RANGE_APPLIED;
     if !crazy_boma.is_null() {
         WorkModule::off_flag(
             crazy_boma,
@@ -812,9 +857,15 @@ unsafe fn clear_finder_runtime(reason: &str) {
     if !master_boma.is_null() && native_master {
         CameraModule::reset_camera_range(master_boma, 0);
     }
-    if base_captured {
-        crazyhand_revert_camera();
-        crazyhand_set_dead_range(&base);
+    if crazy_restores {
+        FINDER_SHRUNK = Some(FinderShrink {
+            crazy_entry,
+            shrunk_range: dead_range(0),
+            base_range: base,
+            base_camera,
+        });
+    } else if base_captured {
+        restore_finder_stage(crazy_boma, &base, &base_camera);
     }
 
     // Do not turn a dead/despawned hand back into a live wait state. On an
@@ -892,7 +943,12 @@ unsafe fn clear_finder_runtime(reason: &str) {
             *ITEM_CRAZYHAND_INSTANCE_WORK_FLAG_FINDER_SHIRINK_START,
         );
 
-    release_hand_team_authority(reason);
+    let finder_pair = (0..8).find(|&m| {
+        (*(&raw const HAND_TEAMS))[m].is_some_and(|team| team.action == HAND_TEAM_ACTION_FINDER)
+    });
+    if let Some(master) = finder_pair {
+        release_hand_team_authority(master, reason);
+    }
 
     FINDER = false;
     MASTER_FINDER_ACTIVE = false;
@@ -928,7 +984,8 @@ unsafe fn clear_finder_runtime(reason: &str) {
     }
 
     crate::boss_log!(
-        "[PB][Finder] restored=true reason={} start_sync_frame=0 exit_sync_frame={} master_entry={} crazy_entry={} status_before=master:{} crazy:{} status_after=master:{} crazy:{} captured_dead_area=({:.1},{:.1},{:.1},{:.1}) restored_dead_area=({:.1},{:.1},{:.1},{:.1}) crazy_shrink_flag={} camera_state=restored master_camera_type=0x{:x} crazy_camera_type=0x{:x} master_clip_in={} master_clip_in_all={} crazy_clip_in={} crazy_clip_in_all={}",
+        "[PB][Finder] restored={} reason={} start_sync_frame=0 exit_sync_frame={} master_entry={} crazy_entry={} status_before=master:{} crazy:{} status_after=master:{} crazy:{} captured_dead_area=({:.1},{:.1},{:.1},{:.1}) restored_dead_area=({:.1},{:.1},{:.1},{:.1}) crazy_shrink_flag={} camera_state=restored master_camera_type=0x{:x} crazy_camera_type=0x{:x} master_clip_in={} master_clip_in_all={} crazy_clip_in={} crazy_clip_in_all={}",
+        !crazy_restores,
         reason,
         elapsed_sync_frames,
         master_entry,
@@ -975,59 +1032,26 @@ unsafe fn clear_finder_runtime_with_reason(reason: &str) {
     clear_finder_runtime(reason);
 }
 
-#[inline(always)]
-unsafe fn finder_anchor_pos(reference_boma: *mut BattleObjectModuleAccessor) -> Vector3f {
-    let base = core::ptr::addr_of!(FINDER_BASE_RANGE).read();
-    let center_x = (base.x + base.y) * 0.5;
-    let center_y = if reference_boma.is_null() {
-        (MASTER_Y_POS[ENTRY_ID] + CRAZY_Y_POS[ENTRY_ID_2]) * 0.5
-    } else {
-        let probe_y = MASTER_Y_POS[ENTRY_ID].max(CRAZY_Y_POS[ENTRY_ID_2]) + 80.0;
-        let probe_pos = Vector3f {
-            x: center_x,
-            y: probe_y,
-            z: PostureModule::pos_z(reference_boma),
-        };
-        let probe_dist =
-            GroundModule::get_distance_to_floor(reference_boma, &probe_pos, probe_pos.y, true);
-        if probe_dist > 0.0 && probe_dist < 400.0 {
-            (probe_pos.y - probe_dist) + FINDER_HAND_HEIGHT
-        } else {
-            (MASTER_Y_POS[ENTRY_ID] + CRAZY_Y_POS[ENTRY_ID_2]) * 0.5
-        }
-    };
-    Vector3f {
-        x: center_x,
-        y: center_y,
-        z: if reference_boma.is_null() {
-            0.0
-        } else {
-            PostureModule::pos_z(reference_boma)
-        },
+/// The Finder skips the hands' normal host positioning, and a hidden host left
+/// past the stage edge then falls into the blast zone (a P1 hand lost its stock
+/// this way during a CPU partner's Finder). Keep it in the safe box under its hand.
+unsafe fn hold_finder_host(lua_state: u64, host: *mut BattleObjectModuleAccessor, boss_id: u32) {
+    if boss_id == 0
+        || !sv_battle_object::is_active(boss_id)
+        || ModelModule::scale(host) != boss_helpers::HIDDEN_HOST_SCALE
+    {
+        return;
     }
-}
-
-#[inline(always)]
-unsafe fn finder_hand_targets(
-    reference_boma: *mut BattleObjectModuleAccessor,
-) -> (Vector3f, Vector3f) {
-    let anchor = finder_anchor_pos(reference_boma);
-    let crazy_offset = if CRAZY_FACING_RIGHT[ENTRY_ID_2] {
-        -FINDER_HAND_SPACING
-    } else {
-        FINDER_HAND_SPACING
-    };
-    let crazy_target = Vector3f {
-        x: anchor.x + crazy_offset,
-        y: anchor.y,
-        z: anchor.z,
-    };
-    let master_target = Vector3f {
-        x: anchor.x - crazy_offset,
-        y: anchor.y + FINDER_MASTER_HEIGHT_OFFSET,
-        z: anchor.z,
-    };
-    (master_target, crazy_target)
+    let range = dead_range(lua_state);
+    boss_helpers::sync_flying_boss_hidden_host(
+        host,
+        sv_battle_object::module_accessor(boss_id),
+        range.x,
+        range.y,
+        range.z,
+        range.w,
+        100.0,
+    );
 }
 
 #[inline(always)]
@@ -1114,7 +1138,14 @@ unsafe fn start_finder_pair(lua_state: u64, crazy_boma: *mut BattleObjectModuleA
         return false;
     }
 
-    let base_range = dead_range(lua_state);
+    // Called again while the stage is still small: the full size is the one from before that.
+    let range = dead_range(lua_state);
+    let (base_range, base_camera) = match core::ptr::addr_of!(FINDER_SHRUNK).read() {
+        Some(shrink) if same_range_size(range, shrink.shrunk_range) => {
+            (shrink.base_range, shrink.base_camera)
+        }
+        _ => (range, camera_range()),
+    };
     if !finder_dead_range_is_valid(base_range) {
         crate::boss_log!(
             "[PB][Finder] abort invalid_dead_area=({:.1},{:.1},{:.1},{:.1})",
@@ -1144,16 +1175,11 @@ unsafe fn start_finder_pair(lua_state: u64, crazy_boma: *mut BattleObjectModuleA
     FINDER_CAMERA_APPLIED = false;
     FINDER_DEAD_RANGE_APPLIED = false;
     FINDER_BASE_RANGE = base_range;
+    FINDER_BASE_CAMERA = base_camera;
     FINDER_BASE_RANGE_CAPTURED = true;
     FINDER_MASTER_ENTRY = master_entry;
     FINDER_CRAZY_ENTRY = crazy_entry;
 
-    // Set the native move's initial picture-frame positions once. The native
-    // Finder statuses own the animation, camera, and boundary transitions;
-    // this hook must not fight them every frame.
-    let (master_target, crazy_target) = finder_hand_targets(crazy_boma);
-    PostureModule::set_pos(master_boma, &master_target);
-    PostureModule::set_pos(crazy_boma, &crazy_target);
     MASTER_STATE[master_entry].controllable = false;
     CRAZY_STATE[crazy_entry].controllable = false;
     CONTROLLER_X_MASTER[ENTRY_ID] = 0.0;
@@ -1161,9 +1187,7 @@ unsafe fn start_finder_pair(lua_state: u64, crazy_boma: *mut BattleObjectModuleA
     CONTROLLER_X_CRAZY[ENTRY_ID_2] = 0.0;
     CONTROLLER_Y_CRAZY[ENTRY_ID_2] = 0.0;
 
-    // These are the real item statuses used by Ultimate's compound Finder
-    // protocol. Request both before returning so neither hand remains in the
-    // normal gameplay path after the pair is accepted.
+    // The pair driver starts it through Crazy Hand's compound wait, as the game does.
     if !begin_hand_team_authority(
         HAND_TEAM_ACTION_FINDER,
         crazy_entry,
@@ -1182,35 +1206,15 @@ unsafe fn start_finder_pair(lua_state: u64, crazy_boma: *mut BattleObjectModuleA
         return false;
     }
 
-    // The native compound path marks this Crazy Hand work flag before the
-    // Finder status is accepted. Set the named flag before requesting either
-    // status, then request Crazy first so its partner role is ready when the
-    // Master Hand Finder state starts.
-    WorkModule::on_flag(
-        crazy_boma,
-        *ITEM_CRAZYHAND_INSTANCE_WORK_FLAG_FINDER_SHIRINK_START,
-    );
-    let crazy_request_result = StatusModule::change_status_request_from_script(
-        crazy_boma,
-        *ITEM_CRAZYHAND_STATUS_KIND_FINDER,
-        true,
-    );
-    let master_request_result = StatusModule::change_status_request_from_script(
-        master_boma,
-        *ITEM_MASTERHAND_STATUS_KIND_FINDER,
-        true,
-    );
     let base = core::ptr::addr_of!(FINDER_BASE_RANGE).read();
     let master_motion = MotionModule::motion_kind(master_boma);
     let crazy_motion = MotionModule::motion_kind(crazy_boma);
     let master_frame = MotionModule::frame(master_boma);
     let crazy_frame = MotionModule::frame(crazy_boma);
     crate::boss_log!(
-        "[PB][Finder] native_status=queued request_order=crazy_then_master crazy_status_id={} master_status_id={} crazy_request_result=0x{:x} master_request_result=0x{:x} crazy_shrink_flag={} start_sync_frame=0 master_entry={} crazy_entry={} status_before=master:{} crazy:{} status_after_request=master:{} crazy:{} master_motion=0x{:x} master_frame={:.1} crazy_motion=0x{:x} crazy_frame={:.1} captured_dead_area=({:.1},{:.1},{:.1},{:.1}) camera_state=native_status_pending finder_dead_area=native_status_pending",
+        "[PB][Finder] native_status=queued request_order=crazy_compound_wait crazy_status_id={} master_status_id={} crazy_shrink_flag={} start_sync_frame=0 master_entry={} crazy_entry={} status_before=master:{} crazy:{} status_after_request=master:{} crazy:{} master_motion=0x{:x} master_frame={:.1} crazy_motion=0x{:x} crazy_frame={:.1} captured_dead_area=({:.1},{:.1},{:.1},{:.1}) camera_state=native_status_pending finder_dead_area=native_status_pending",
         *ITEM_CRAZYHAND_STATUS_KIND_FINDER,
         *ITEM_MASTERHAND_STATUS_KIND_FINDER,
-        crazy_request_result,
-        master_request_result,
         WorkModule::is_flag(
             crazy_boma,
             *ITEM_CRAZYHAND_INSTANCE_WORK_FLAG_FINDER_SHIRINK_START,
@@ -1264,7 +1268,12 @@ unsafe fn update_finder_runtime(lua_state: u64) {
     MASTER_FINDER_ACTIVE = master_native;
     CRAZY_FINDER_ACTIVE = crazy_native;
     FINDER_CAMERA_APPLIED = master_native && crazy_native;
-    FINDER_DEAD_RANGE_APPLIED = master_native && crazy_native;
+    // The shrink takes about 20 frames. Crazy Hand's timer (`finder_shrink_frame`) starts once it is
+    // done: the stage is small and no longer changing.
+    let range = dead_range(lua_state);
+    FINDER_DEAD_RANGE_APPLIED = same_range_size(range, core::ptr::addr_of!(FINDER_LAST_RANGE).read())
+        && !same_range_size(range, core::ptr::addr_of!(FINDER_BASE_RANGE).read());
+    FINDER_LAST_RANGE = range;
 
     let status_signature = (master_status as u32 as u64)
         ^ ((crazy_status as u32 as u64) << 19)
@@ -1289,8 +1298,16 @@ unsafe fn update_finder_runtime(lua_state: u64) {
         );
     }
 
+    // The game speeds the Finder's animation up (2.2x easing to 1x), but its script, which starts
+    // the shrink, ran at the speed the last move left. Keep the script on the animation.
+    for (boma, native) in [(master_boma, master_native), (crazy_boma, crazy_native)] {
+        if native {
+            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(boma, MotionModule::rate(boma));
+        }
+    }
     if master_native && crazy_native {
         FINDER_NATIVE_ACTIVE_SEEN = true;
+        FINDER_SOLO_FRAMES = 0;
         MASTER_STATE[master_entry].controllable = false;
         CRAZY_STATE[crazy_entry].controllable = false;
         if !was_active {
@@ -1342,16 +1359,17 @@ unsafe fn update_finder_runtime(lua_state: u64) {
             );
         }
     } else if FINDER_NATIVE_ACTIVE_SEEN && master_native != crazy_native {
-        // Once the native move has started, one hand leaving its status before
-        // its partner is an incomplete compound transition. Abort and let the
-        // idempotent cleanup restore the battlefield rather than re-playing a
-        // motion or forcing a surviving hand to continue alone.
-        clear_finder_runtime_with_reason("native_status_mismatch");
-        return;
+        // Each hand ends its native Finder on its own clock, so one finishing
+        // first is normal; only a hand left alone far past that is a broken pair.
+        FINDER_SOLO_FRAMES += 1;
+        if FINDER_SOLO_FRAMES > 120 {
+            clear_finder_runtime_with_reason("native_status_mismatch");
+            return;
+        }
     }
 
     FINDER_SYNC_FRAMES += 1;
-    if !FINDER_NATIVE_ACTIVE_SEEN && FINDER_SYNC_FRAMES > 120 {
+    if !FINDER_NATIVE_ACTIVE_SEEN && FINDER_SYNC_FRAMES > FINDER_ACTIVATION_TIMEOUT {
         clear_finder_runtime_with_reason("activation_timeout");
         return;
     }
@@ -1486,19 +1504,19 @@ unsafe fn hand_team_action_statuses(action: i32) -> (i32, i32) {
     match action {
         HAND_TEAM_ACTION_BARK => (
             *ITEM_MASTERHAND_STATUS_KIND_BARK,
-            *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
+            *ITEM_CRAZYHAND_STATUS_KIND_BARK,
         ),
         HAND_TEAM_ACTION_PUNCH => (
             *ITEM_MASTERHAND_STATUS_KIND_GOOPAA,
-            *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
+            *ITEM_CRAZYHAND_STATUS_KIND_GOOPAA,
         ),
         HAND_TEAM_ACTION_SHOCK => (
             *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_START,
-            *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
+            *ITEM_CRAZYHAND_STATUS_KIND_ELECTROSHOCK_START,
         ),
         HAND_TEAM_ACTION_LASER => (
             *ITEM_MASTERHAND_STATUS_KIND_WFINGER_BEAM_START,
-            *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
+            *ITEM_CRAZYHAND_STATUS_KIND_WFINGER_BEAM_START,
         ),
         HAND_TEAM_ACTION_SCRATCH => (
             *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW_START,
@@ -1512,57 +1530,330 @@ unsafe fn hand_team_action_statuses(action: i32) -> (i32, i32) {
     }
 }
 
+/// Every native status a team move passes through, start included.
 #[inline(always)]
-unsafe fn hand_team_authority_active_for_boma(boma: *mut BattleObjectModuleAccessor) -> bool {
-    if !HAND_TEAM_AUTHORITY_ACTIVE || boma.is_null() {
-        return false;
+unsafe fn hand_team_status_in_action(action: i32, status: i32, master: bool) -> bool {
+    hand_team_stage(action, status, master).is_some()
+}
+
+/// Which of the team move's statuses this is (both hands have the same list).
+unsafe fn hand_team_stage(action: i32, status: i32, master: bool) -> Option<usize> {
+    let family: &[i32] = match (action, master) {
+        (HAND_TEAM_ACTION_BARK, true) => &[*ITEM_MASTERHAND_STATUS_KIND_BARK],
+        (HAND_TEAM_ACTION_BARK, false) => &[*ITEM_CRAZYHAND_STATUS_KIND_BARK],
+        (HAND_TEAM_ACTION_PUNCH, true) => &[*ITEM_MASTERHAND_STATUS_KIND_GOOPAA],
+        (HAND_TEAM_ACTION_PUNCH, false) => &[*ITEM_CRAZYHAND_STATUS_KIND_GOOPAA],
+        (HAND_TEAM_ACTION_SHOCK, true) => &[
+            *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_START,
+            *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK,
+            *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_END,
+        ],
+        (HAND_TEAM_ACTION_SHOCK, false) => &[
+            *ITEM_CRAZYHAND_STATUS_KIND_ELECTROSHOCK_START,
+            *ITEM_CRAZYHAND_STATUS_KIND_ELECTROSHOCK,
+            *ITEM_CRAZYHAND_STATUS_KIND_ELECTROSHOCK_END,
+        ],
+        (HAND_TEAM_ACTION_LASER, true) => &[*ITEM_MASTERHAND_STATUS_KIND_WFINGER_BEAM_START],
+        (HAND_TEAM_ACTION_LASER, false) => &[*ITEM_CRAZYHAND_STATUS_KIND_WFINGER_BEAM_START],
+        (HAND_TEAM_ACTION_SCRATCH, true) => &[
+            *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW_START,
+            *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW_LOOP,
+            *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW,
+        ],
+        (HAND_TEAM_ACTION_SCRATCH, false) => &[
+            *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW_START,
+            *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW_LOOP,
+            *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW,
+        ],
+        (HAND_TEAM_ACTION_FINDER, true) => &[*ITEM_MASTERHAND_STATUS_KIND_FINDER],
+        (HAND_TEAM_ACTION_FINDER, false) => &[*ITEM_CRAZYHAND_STATUS_KIND_FINDER],
+        _ => &[],
+    };
+    family.iter().position(|&s| s == status)
+}
+
+const HAND_TEAM_PHASE_WAIT: u8 = 1;
+const HAND_TEAM_PHASE_PAIR: u8 = 2;
+const HAND_TEAM_PHASE_RUNNING: u8 = 3;
+const HAND_TEAM_START_TIMEOUT: u32 = 30;
+// Crazy Hand's wait commands Master Hand into its own compound wait, which answers "ready";
+// a player-held Master Hand (debug wait) never takes that command, so after this many frames
+// the mod makes the same request itself.
+const HAND_TEAM_MASTER_ANSWER_FRAMES: u32 = 2;
+// Frames both hands sit in their compound waits before "ready" is sent to Crazy Hand.
+const HAND_TEAM_READY_RESEND_FRAMES: u32 = 20;
+// Master Hand flies to its spot before it answers, so allow several seconds.
+const HAND_TEAM_PAIR_TIMEOUT: u32 = 720;
+const HAND_TEAM_RUN_TIMEOUT: u32 = 2400;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HandTeamStep {
+    RequestCrazyWait,
+    RequestMasterWait,
+    Hold,
+    Release(&'static str),
+}
+
+/// The game's own order: Crazy Hand enters its compound wait, which tells Master Hand the
+/// move; Master Hand moves into place and answers, and only then does Crazy Hand start it.
+fn hand_team_step(
+    phase: u8,
+    frames: u32,
+    crazy_waiting: bool,
+    master_waiting: bool,
+    master_in: bool,
+    crazy_in: bool,
+) -> (u8, HandTeamStep) {
+    use HandTeamStep::*;
+    match phase {
+        HAND_TEAM_PHASE_WAIT if crazy_waiting || crazy_in => (HAND_TEAM_PHASE_PAIR, Hold),
+        HAND_TEAM_PHASE_WAIT if frames > HAND_TEAM_START_TIMEOUT => (0, Release("crazy_rejected")),
+        HAND_TEAM_PHASE_WAIT => (phase, RequestCrazyWait),
+        HAND_TEAM_PHASE_PAIR if master_in && crazy_in => (HAND_TEAM_PHASE_RUNNING, Hold),
+        HAND_TEAM_PHASE_PAIR if !crazy_waiting && !crazy_in => (0, Release("crazy_left_wait")),
+        HAND_TEAM_PHASE_PAIR if frames > HAND_TEAM_PAIR_TIMEOUT => (0, Release("pair_timeout")),
+        HAND_TEAM_PHASE_PAIR
+            if crazy_waiting && !master_waiting && !master_in && frames >= HAND_TEAM_MASTER_ANSWER_FRAMES =>
+        {
+            (phase, RequestMasterWait)
+        }
+        HAND_TEAM_PHASE_RUNNING if !master_in && !crazy_in => (0, Release("native_pair_complete")),
+        HAND_TEAM_PHASE_RUNNING if frames > HAND_TEAM_RUN_TIMEOUT => (0, Release("run_timeout")),
+        _ => (phase, Hold),
     }
-    (HAND_TEAM_MASTER_ID != 0
-        && sv_battle_object::is_active(HAND_TEAM_MASTER_ID)
-        && sv_battle_object::module_accessor(HAND_TEAM_MASTER_ID) == boma)
-        || (HAND_TEAM_CRAZY_ID != 0
-            && sv_battle_object::is_active(HAND_TEAM_CRAZY_ID)
-            && sv_battle_object::module_accessor(HAND_TEAM_CRAZY_ID) == boma)
+}
+
+/// Frames the hands' halves may drift apart before Master Hand is put back on Crazy Hand's. The
+/// hands update one after the other, so a frame apart is normal; a hit's stop lasts several.
+const HAND_TEAM_FRAME_SLACK: f32 = 1.5;
+
+/// How far ahead Master Hand's half is, the short way round a looping animation.
+fn hand_team_frame_gap(master: f32, crazy: f32, end: f32) -> f32 {
+    let d = master - crazy;
+    if end <= 0.0 {
+        d
+    } else if d > end / 2.0 {
+        d - end
+    } else if d < -end / 2.0 {
+        d + end
+    } else {
+        d
+    }
 }
 
 #[inline(always)]
-unsafe fn sync_hand_team_bark_partner(crazy_boma: *mut BattleObjectModuleAccessor) -> bool {
-    if HAND_TEAM_ACTION != HAND_TEAM_ACTION_BARK
-        || !hand_team_authority_active_for_boma(crazy_boma)
-        || HAND_TEAM_MASTER_ID == 0
-        || !sv_battle_object::is_active(HAND_TEAM_MASTER_ID)
+unsafe fn drive_hand_team_native_pair(master_entry: usize) {
+    let Some(team) = (*(&raw mut HAND_TEAMS))[master_entry].as_mut() else {
+        return;
+    };
+    let (master_boma, crazy_boma) = (hand_boma(team.master_id), hand_boma(team.crazy_id));
+    let finder = team.action == HAND_TEAM_ACTION_FINDER;
+    if master_boma.is_null() || crazy_boma.is_null() {
+        // The Finder runtime owns its own teardown.
+        if !finder {
+            release_hand_team_authority(master_entry, "participant_missing");
+        }
+        return;
+    }
+    let action = team.action;
+    let crazy_status = StatusModule::status_kind(crazy_boma);
+    let crazy_waiting = crazy_status == *ITEM_CRAZYHAND_STATUS_KIND_COMPOUND_ATTACK_WAIT;
+    let master_status = StatusModule::status_kind(master_boma);
+    let master_waiting = master_status == *ITEM_MASTERHAND_STATUS_KIND_COMPOUND_ATTACK_WAIT;
+    let master_in = hand_team_status_in_action(action, master_status, true);
+    let crazy_in = hand_team_status_in_action(action, crazy_status, false);
+    team.phase_frames += 1;
+    let (previous, frames) = (team.phase, team.phase_frames);
+    let (phase, step) = hand_team_step(previous, frames, crazy_waiting, master_waiting, master_in, crazy_in);
+    if phase != previous {
+        crate::boss_log!(
+            "[PB][HandTeam] phase {}->{} step={:?} action={} crazy_waiting={} master_waiting={} master_in={} crazy_in={} after={}",
+            previous,
+            phase,
+            step,
+            hand_team_action_name(action),
+            crazy_waiting,
+            master_waiting,
+            master_in,
+            crazy_in,
+            frames
+        );
+        team.phase = phase;
+        team.phase_frames = 0;
+    }
+    // The hands start the move facing each other. The game moves Master Hand to its spot across from
+    // Crazy Hand but does not turn it, and the move keeps the facing it starts with, so Master Hand
+    // turns here, before its half starts.
+    if team.phase == HAND_TEAM_PHASE_PAIR
+        && master_waiting
+        && PostureModule::lr(master_boma) == PostureModule::lr(crazy_boma)
     {
-        return false;
+        PostureModule::set_lr(master_boma, -PostureModule::lr(crazy_boma));
+        PostureModule::update_rot_y_lr(master_boma);
+        crate::boss_log!(
+            "[PB][HandTeam] {} Master Hand turned to face Crazy Hand",
+            hand_team_action_name(action)
+        );
     }
+    // Master Hand follows Crazy Hand's half: a CPU hand plays at the game's boss speed (1.2) while a
+    // player's is held at 1.0, and a hand that lands a hit stops for a moment while the other plays on.
+    // The Finder sets its own speed.
+    if team.phase == HAND_TEAM_PHASE_RUNNING && !finder {
+        let rate = MotionModule::rate(crazy_boma);
+        let end = MotionModule::end_frame(crazy_boma);
+        let same_stage = hand_team_stage(action, master_status, true).is_some()
+            && hand_team_stage(action, master_status, true) == hand_team_stage(action, crazy_status, false)
+            // The two halves of a move can differ by a frame (team punch: 256 and 255).
+            && (MotionModule::end_frame(master_boma) - end).abs() <= 1.5;
+        let ahead = if same_stage {
+            hand_team_frame_gap(MotionModule::frame(master_boma), MotionModule::frame(crazy_boma), end)
+        } else {
+            0.0
+        };
+        let master_rate = if ahead > HAND_TEAM_FRAME_SLACK { 0.0 } else { rate };
+        if ahead < -HAND_TEAM_FRAME_SLACK {
+            // Catch up, running the script it skipped (hits, effects).
+            MotionModule::set_frame_sync_anim_cmd(master_boma, MotionModule::frame(crazy_boma), true, true, false);
+        }
+        if MotionModule::rate(master_boma) != master_rate {
+            MotionModule::set_rate(master_boma, master_rate);
+            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(master_boma, master_rate);
+        }
+    }
+    match step {
+        HandTeamStep::RequestCrazyWait => {
+            StatusModule::change_status_request_from_script(
+                crazy_boma,
+                *ITEM_CRAZYHAND_STATUS_KIND_COMPOUND_ATTACK_WAIT,
+                true,
+            );
+        }
+        HandTeamStep::RequestMasterWait => {
+            // The request Master Hand's own action handler makes on Crazy Hand's command.
+            StatusModule::change_status_request(
+                master_boma,
+                *ITEM_MASTERHAND_STATUS_KIND_COMPOUND_ATTACK_WAIT,
+                false,
+            );
+        }
+        HandTeamStep::Hold => {
+            // Master Hand's wait sends "ready" as it starts, but here Crazy Hand never acts on
+            // it (cause not traced). The same message once both hands have settled lets Crazy
+            // Hand cue Master Hand's half natively, so both start the move together.
+            if team.phase == HAND_TEAM_PHASE_PAIR && master_waiting && crazy_waiting {
+                team.both_waiting_frames += 1;
+                if team.both_waiting_frames == HAND_TEAM_READY_RESEND_FRAMES {
+                    self::action(crazy_boma, *ITEM_MASTERHAND_MESSAGE_KIND_COMPOUND_READY, 0.0);
+                }
+            } else {
+                team.both_waiting_frames = 0;
+            }
+        }
+        HandTeamStep::Release(reason) => {
+            if finder {
+                team.phase = HAND_TEAM_PHASE_RUNNING;
+            } else {
+                release_hand_team_authority(master_entry, reason);
+            }
+        }
+    }
+}
 
-    let master_boma = sv_battle_object::module_accessor(HAND_TEAM_MASTER_ID);
-    if master_boma.is_null()
-        || MotionModule::motion_kind(master_boma) != smash::hash40("bark")
-        || MotionModule::motion_kind(crazy_boma) != smash::hash40("bark")
+/// The team move whose Crazy Hand runs on this Lua agent.
+unsafe fn hand_team_of_crazy_agent(agent: *mut u8) -> Option<&'static mut HandTeam> {
+    if agent.is_null() {
+        return None;
+    }
+    let boma = *(agent.add(0x40) as *const *mut BattleObjectModuleAccessor);
+    (*(&raw mut HAND_TEAMS))
+        .iter_mut()
+        .flatten()
+        .find(|team| !boma.is_null() && hand_boma(team.crazy_id) == boma)
+}
+
+/// Points this Crazy Hand agent's partner at the team move's Master Hand, saving the old value.
+unsafe fn point_crazy_partner_at_master(agent: *mut u8) {
+    let Some(team) = hand_team_of_crazy_agent(agent) else { return };
+    if team.partner_agent != 0 || hand_boma(team.master_id).is_null() {
+        return;
+    }
+    let table = &mut *(agent.add(0x8f8) as *mut L2CValue);
+    let slot = &mut table[CH_PARTNER_KEY];
+    // Only plain values are saved and put back; anything else is left alone.
+    let original = match slot.val_type {
+        smash::lib::L2CValueType::Void => Some(None),
+        smash::lib::L2CValueType::Int => Some(Some(slot.get_int())),
+        _ => None,
+    };
+    if let Some(original) = original {
+        team.partner_original = original;
+        team.partner_agent = agent as usize;
+        *slot = L2CValue::new_int(team.master_id as u64);
+    }
+}
+
+#[skyline::hook(replace = CH_PARTNER_GETTER)]
+unsafe fn ch_partner_getter(out: *mut L2CValue, agent: *mut u8) {
+    point_crazy_partner_at_master(agent);
+    call_original!(out, agent)
+}
+
+/// Runs as Crazy Hand enters its compound wait: hands it the team move the mod chose, as its
+/// own AI does before entering that status.
+unsafe extern "C" fn ch_compound_wait(ctx: &mut skyline::hooks::InlineCtx) {
+    let agent = ctx.registers[0].x() as *mut u8;
+    let Some(team) = hand_team_of_crazy_agent(agent) else { return };
+    let (_, crazy_status) = hand_team_action_statuses(team.action);
+    if crazy_status < 0 {
+        return;
+    }
+    let table = &mut *(agent.add(0x8f8) as *mut L2CValue);
+    table[CH_COMPOUND_STATUS_KEY] = L2CValue::new_int(crazy_status as u64);
+    point_crazy_partner_at_master(agent);
+}
+
+// Master Hand reads its partner through its item owner; in vanilla Crazy creates
+// Master, so that owner is Crazy. Here the owner is the hidden host, so Master's
+// owner reads as Crazy only while a team move owns both hands.
+#[skyline::hook(replace = owner_id)]
+unsafe fn master_team_owner_id(lua_state: u64) -> u32 {
+    for team in (*(&raw const HAND_TEAMS)).iter().flatten() {
+        if !hand_boma(team.crazy_id).is_null()
+            && !hand_boma(team.master_id).is_null()
+            && smash::app::sv_system::battle_object_module_accessor(lua_state)
+                as *mut BattleObjectModuleAccessor
+                == hand_boma(team.master_id)
+        {
+            return team.crazy_id;
+        }
+    }
+    original!()(lua_state)
+}
+
+#[inline(always)]
+unsafe fn restore_crazy_partner_key(team: &HandTeam) {
+    let agent = team.partner_agent as *mut u8;
+    let crazy_boma = hand_boma(team.crazy_id);
+    if agent.is_null()
+        || crazy_boma.is_null()
+        || *(agent.add(0x40) as *const *mut BattleObjectModuleAccessor) != crazy_boma
     {
-        return false;
+        return;
     }
+    let table = &mut *(agent.add(0x8f8) as *mut L2CValue);
+    table[CH_PARTNER_KEY] = match team.partner_original {
+        Some(value) => L2CValue::new_int(value),
+        None => L2CValue::new_void(),
+    };
+}
 
-    let master_rate = MotionModule::rate(master_boma);
-    if master_rate.is_finite()
-        && master_rate >= 0.0
-        && (MotionModule::rate(crazy_boma) - master_rate).abs() > HAND_TEAM_BARK_FRAME_EPSILON
-    {
-        MotionModule::set_rate(crazy_boma, master_rate);
-        ItemMotionAnimcmdModuleImpl::set_fix_rate(crazy_boma, master_rate);
-    }
-
-    if let Some(target_frame) = bark_partner_frame_correction(
-        MotionModule::frame(master_boma),
-        MotionModule::frame(crazy_boma),
-        MotionModule::end_frame(crazy_boma),
-    ) {
-        // Master owns the hitbox and therefore the impact pause. Keep Crazy's
-        // cosmetic motion on that same clock without replaying animation commands.
-        MotionModule::set_frame(crazy_boma, target_frame, false);
-    }
-
-    true
+#[inline(always)]
+unsafe fn hand_team_authority_active_for_boma(boma: *mut BattleObjectModuleAccessor) -> bool {
+    !boma.is_null()
+        && (*(&raw const HAND_TEAMS))
+            .iter()
+            .flatten()
+            .any(|team| hand_boma(team.master_id) == boma || hand_boma(team.crazy_id) == boma)
 }
 
 #[inline(always)]
@@ -1584,15 +1875,18 @@ unsafe fn begin_hand_team_authority(
         || !sv_battle_object::is_active(BOSS_ID_2[crazy_entry])
         // Item team metadata is not the pair authority. These are held boss
         // objects; the hidden fighter hosts carry the actual player teams.
-        || !hand_partner_allowed(master_entry, crazy_entry, hand_host_team(master_entry), hand_host_team(crazy_entry), None)
+        || !hand_partner_allowed(master_entry, crazy_entry, boss_helpers::host_team(master_entry), boss_helpers::host_team(crazy_entry), None)
     {
         return false;
     }
 
-    if HAND_TEAM_AUTHORITY_ACTIVE {
-        return HAND_TEAM_MASTER_ID == BOSS_ID[master_entry]
-            && HAND_TEAM_CRAZY_ID == BOSS_ID_2[crazy_entry]
-            && HAND_TEAM_ACTION == action;
+    if let Some(team) = HAND_TEAMS[master_entry] {
+        return team.master_id == BOSS_ID[master_entry]
+            && team.crazy_id == BOSS_ID_2[crazy_entry]
+            && team.action == action;
+    }
+    if in_hand_team(master_entry) || in_hand_team(crazy_entry) {
+        return false;
     }
 
     let master_player_was_set = WorkModule::is_flag(master_boma, ITEM_INSTANCE_WORK_FLAG_PLAYER);
@@ -1614,20 +1908,25 @@ unsafe fn begin_hand_team_authority(
     LASER[crazy_entry] = LASER[initiator_entry];
     SCRATCH_BLOW[master_entry] = SCRATCH_BLOW[initiator_entry];
     SCRATCH_BLOW[crazy_entry] = SCRATCH_BLOW[initiator_entry];
-    HAND_TEAM_AUTHORITY_ACTIVE = true;
-    HAND_TEAM_ACTION = action;
-    HAND_TEAM_INITIATOR_ENTRY = initiator_entry;
-    HAND_TEAM_MASTER_ENTRY = master_entry;
-    HAND_TEAM_CRAZY_ENTRY = crazy_entry;
     let master_id = BOSS_ID[master_entry];
     let crazy_id = BOSS_ID_2[crazy_entry];
-    HAND_TEAM_MASTER_ID = master_id;
-    HAND_TEAM_CRAZY_ID = crazy_id;
-    HAND_TEAM_MASTER_PLAYER_WAS_SET = master_player_was_set;
-    HAND_TEAM_CRAZY_PLAYER_WAS_SET = crazy_player_was_set;
-    HAND_TEAM_REQUESTED_MASTER_STATUS = requested.0;
-    HAND_TEAM_REQUESTED_CRAZY_STATUS = requested.1;
-    HAND_TEAM_LAST_STATUS_SIGNATURE = u64::MAX;
+    HAND_TEAMS[master_entry] = Some(HandTeam {
+        action,
+        initiator_entry,
+        crazy_entry,
+        master_id,
+        crazy_id,
+        master_player_was_set,
+        crazy_player_was_set,
+        last_status_signature: u64::MAX,
+        phase: HAND_TEAM_PHASE_WAIT,
+        phase_frames: 0,
+        both_waiting_frames: 0,
+        partner_agent: 0,
+        partner_original: None,
+    });
+    MASTER_STATE[master_entry].controllable = false;
+    CRAZY_STATE[crazy_entry].controllable = false;
 
     // The native item status is still the source of the animation/action. The
     // temporary player-owner flag only prevents an operation-CPU item from
@@ -1668,22 +1967,11 @@ unsafe fn begin_hand_team_authority(
 }
 
 #[inline(always)]
-unsafe fn log_hand_team_status() {
-    if !HAND_TEAM_AUTHORITY_ACTIVE {
-        return;
-    }
-    let snapshot = hand_team_log_snapshot();
-    let master_boma = if snapshot.master_id != 0 && sv_battle_object::is_active(snapshot.master_id)
-    {
-        sv_battle_object::module_accessor(snapshot.master_id)
-    } else {
-        core::ptr::null_mut()
-    };
-    let crazy_boma = if snapshot.crazy_id != 0 && sv_battle_object::is_active(snapshot.crazy_id) {
-        sv_battle_object::module_accessor(snapshot.crazy_id)
-    } else {
-        core::ptr::null_mut()
-    };
+unsafe fn log_hand_team_status(entry: usize) {
+    let teams = &mut *(&raw mut HAND_TEAMS);
+    let Some(master_entry) = hand_team_of(teams, entry) else { return };
+    let Some(team) = teams[master_entry].as_mut() else { return };
+    let (master_boma, crazy_boma) = (hand_boma(team.master_id), hand_boma(team.crazy_id));
     if master_boma.is_null() || crazy_boma.is_null() {
         return;
     }
@@ -1696,20 +1984,23 @@ unsafe fn log_hand_team_status() {
         ^ ((crazy_status as u32 as u64) << 17)
         ^ (master_motion.rotate_left(7))
         ^ (crazy_motion.rotate_left(23));
-    if signature == HAND_TEAM_LAST_STATUS_SIGNATURE {
+    if signature == team.last_status_signature {
         return;
     }
-    HAND_TEAM_LAST_STATUS_SIGNATURE = signature;
+    team.last_status_signature = signature;
+    let requested = hand_team_action_statuses(team.action);
     crate::boss_log!(
-        "[PB][HandTeam] active=true action={} initiator_entry={} master_entry={} crazy_entry={} master_object=0x{:x} crazy_object=0x{:x} requested_master_status={} requested_crazy_status={} observed_master_status={} observed_crazy_status={} observed_master_motion=0x{:x} observed_crazy_motion=0x{:x} temporary_ai_suppression=true",
-        hand_team_action_name(snapshot.action),
-        snapshot.initiator_entry,
-        snapshot.master_entry,
-        snapshot.crazy_entry,
-        snapshot.master_id,
-        snapshot.crazy_id,
-        snapshot.requested_master_status,
-        snapshot.requested_crazy_status,
+        "[PB][HandTeam] active=true phase={}/{} action={} initiator_entry={} master_entry={} crazy_entry={} master_object=0x{:x} crazy_object=0x{:x} requested_master_status={} requested_crazy_status={} observed_master_status={} observed_crazy_status={} observed_master_motion=0x{:x} observed_crazy_motion=0x{:x} temporary_ai_suppression=true",
+        team.phase,
+        team.phase_frames,
+        hand_team_action_name(team.action),
+        team.initiator_entry,
+        master_entry,
+        team.crazy_entry,
+        team.master_id,
+        team.crazy_id,
+        requested.0,
+        requested.1,
         master_status,
         crazy_status,
         master_motion,
@@ -1718,29 +2009,15 @@ unsafe fn log_hand_team_status() {
 }
 
 #[inline(always)]
-unsafe fn release_hand_team_authority(reason: &str) {
-    if !HAND_TEAM_AUTHORITY_ACTIVE {
+unsafe fn release_hand_team_authority(master_entry: usize, reason: &str) {
+    // Not active from here on, so the hands' own hooks see their normal partners again.
+    let Some(team) = (*(&raw mut HAND_TEAMS))[master_entry].take() else {
         return;
-    }
-
-    let master_id = HAND_TEAM_MASTER_ID;
-    let crazy_id = HAND_TEAM_CRAZY_ID;
-    let master_entry = HAND_TEAM_MASTER_ENTRY;
-    let crazy_entry = HAND_TEAM_CRAZY_ENTRY;
-    let initiator_entry = HAND_TEAM_INITIATOR_ENTRY;
-    let action = HAND_TEAM_ACTION;
-    let master_was_player = HAND_TEAM_MASTER_PLAYER_WAS_SET;
-    let crazy_was_player = HAND_TEAM_CRAZY_PLAYER_WAS_SET;
-    let master_boma = if master_id != 0 && sv_battle_object::is_active(master_id) {
-        sv_battle_object::module_accessor(master_id)
-    } else {
-        core::ptr::null_mut()
     };
-    let crazy_boma = if crazy_id != 0 && sv_battle_object::is_active(crazy_id) {
-        sv_battle_object::module_accessor(crazy_id)
-    } else {
-        core::ptr::null_mut()
-    };
+    let HandTeam { master_id, crazy_id, crazy_entry, initiator_entry, action, .. } = team;
+    let (master_was_player, crazy_was_player) = (team.master_player_was_set, team.crazy_player_was_set);
+    restore_crazy_partner_key(&team);
+    let (master_boma, crazy_boma) = (hand_boma(master_id), hand_boma(crazy_id));
     if !master_boma.is_null() {
         if master_was_player {
             WorkModule::on_flag(master_boma, ITEM_INSTANCE_WORK_FLAG_PLAYER);
@@ -1783,27 +2060,14 @@ unsafe fn release_hand_team_authority(reason: &str) {
         crazy_was_player
     );
 
-    for entry in [master_entry, crazy_entry] {
-        if entry < 8 {
-            BARK[entry] = false;
-            PUNCH[entry] = false;
-            SHOCK[entry] = false;
-            LASER[entry] = false;
-            SCRATCH_BLOW[entry] = false;
-        }
+    clear_hand_team_command(master_entry);
+    clear_hand_team_command(crazy_entry);
+}
+
+unsafe fn release_all_hand_teams(reason: &str) {
+    for master_entry in 0..8 {
+        release_hand_team_authority(master_entry, reason);
     }
-    HAND_TEAM_AUTHORITY_ACTIVE = false;
-    HAND_TEAM_ACTION = 0;
-    HAND_TEAM_INITIATOR_ENTRY = usize::MAX;
-    HAND_TEAM_MASTER_ENTRY = usize::MAX;
-    HAND_TEAM_CRAZY_ENTRY = usize::MAX;
-    HAND_TEAM_MASTER_ID = 0;
-    HAND_TEAM_CRAZY_ID = 0;
-    HAND_TEAM_MASTER_PLAYER_WAS_SET = false;
-    HAND_TEAM_CRAZY_PLAYER_WAS_SET = false;
-    HAND_TEAM_REQUESTED_MASTER_STATUS = -1;
-    HAND_TEAM_REQUESTED_CRAZY_STATUS = -1;
-    HAND_TEAM_LAST_STATUS_SIGNATURE = u64::MAX;
 }
 
 #[inline(always)]
@@ -1937,8 +2201,8 @@ unsafe fn find_hand_entrance_pair() -> Option<(
                 || !hand_partner_allowed(
                     master_entry,
                     crazy_entry,
-                    hand_host_team(master_entry),
-                    hand_host_team(crazy_entry),
+                    boss_helpers::host_team(master_entry),
+                    boss_helpers::host_team(crazy_entry),
                     None,
                 )
             {
@@ -2115,8 +2379,10 @@ unsafe fn anchor_hand_entrance_pair(
         // origin, while the dead-area midpoint can be outside the active
         // camera on normal and custom stages. Clamp either anchor to the
         // current live range so this remains stage-agnostic.
+        // The host is one player's spawn point, often off to one side: keep its
+        // height but put the pair in the middle of the stage.
         let preferred_center = if HAND_ENTRANCE_ANCHOR_VALID || !host_boma.is_null() {
-            anchor
+            Vector3f { x: stage_center.x, ..anchor }
         } else {
             stage_center
         };
@@ -2401,6 +2667,8 @@ unsafe fn begin_hand_entrance_authority(
         false,
         false,
     );
+    stop_single_entrance_sounds(master_boma);
+    stop_single_entrance_sounds(crazy_boma);
     let rate = crate::boss_intro::entry_rate(1.5);
     MotionModule::set_rate(master_boma, rate);
     MotionModule::set_rate(crazy_boma, rate);
@@ -2433,6 +2701,18 @@ unsafe fn begin_hand_entrance_authority(
         PostureModule::pos_y(crazy_boma),
         PostureModule::pos_z(crazy_boma),
     );
+}
+
+/// The team entrance replaces each hand's own entrance, so its laugh must not play under entry2's.
+unsafe fn stop_single_entrance_sounds(boma: *mut BattleObjectModuleAccessor) {
+    for se in [
+        "se_boss_masterhand_03",
+        "se_boss_masterhand_entry",
+        "se_boss_crazyhand_03",
+        "se_boss_crazyhand_entry_2",
+    ] {
+        SoundModule::stop_se(boma, Hash40::new(se), 0);
+    }
 }
 
 /// Synchronize the native Master/Crazy entry2 animation after both item
@@ -2601,7 +2881,7 @@ pub unsafe fn hand_entrance_step(lua_state: u64, host_boma: *mut BattleObjectMod
 }
 
 pub unsafe fn hand_team_authority_active_for_debug() -> bool {
-    HAND_TEAM_AUTHORITY_ACTIVE || HAND_ENTRANCE_AUTHORITY_ACTIVE
+    any_hand_team() || HAND_ENTRANCE_AUTHORITY_ACTIVE
 }
 
 pub unsafe fn abort_hand_team_for_transition(reason: &str) {
@@ -2609,7 +2889,7 @@ pub unsafe fn abort_hand_team_for_transition(reason: &str) {
         clear_finder_runtime_with_reason(reason);
     }
     release_hand_entrance_authority(reason);
-    release_hand_team_authority(reason);
+    release_all_hand_teams(reason);
     reset_mastercrazy_shared_runtime();
 }
 
@@ -2623,7 +2903,7 @@ pub unsafe fn abort_hand_team_for_transition(reason: &str) {
 /// Scene-exit reset retains the Finder snapshot until the native transition is
 /// over and performs the ordinary idempotent restoration at the safe boundary.
 pub unsafe fn quarantine_hand_authority_for_result(reason: &str) {
-    let had_hand_team = HAND_TEAM_AUTHORITY_ACTIVE;
+    let had_hand_team = any_hand_team();
     let had_entrance = HAND_ENTRANCE_AUTHORITY_ACTIVE;
     if crate::debug::enabled() && (had_hand_team || had_entrance) {
         crate::boss_log!(
@@ -2639,18 +2919,7 @@ pub unsafe fn quarantine_hand_authority_for_result(reason: &str) {
     // restored here because doing so would require touching objects owned by
     // native result teardown. The post-match path normally restores them
     // before this fallback is reached.
-    HAND_TEAM_AUTHORITY_ACTIVE = false;
-    HAND_TEAM_ACTION = 0;
-    HAND_TEAM_INITIATOR_ENTRY = usize::MAX;
-    HAND_TEAM_MASTER_ENTRY = usize::MAX;
-    HAND_TEAM_CRAZY_ENTRY = usize::MAX;
-    HAND_TEAM_MASTER_ID = 0;
-    HAND_TEAM_CRAZY_ID = 0;
-    HAND_TEAM_MASTER_PLAYER_WAS_SET = false;
-    HAND_TEAM_CRAZY_PLAYER_WAS_SET = false;
-    HAND_TEAM_REQUESTED_MASTER_STATUS = -1;
-    HAND_TEAM_REQUESTED_CRAZY_STATUS = -1;
-    HAND_TEAM_LAST_STATUS_SIGNATURE = u64::MAX;
+    HAND_TEAMS = [None; 8];
 
     HAND_ENTRANCE_AUTHORITY_ACTIVE = false;
     HAND_ENTRANCE_MASTER_ENTRY = usize::MAX;
@@ -2674,7 +2943,9 @@ unsafe fn sync_hand_team_authority_from_flags(
     initiator_boma: *mut BattleObjectModuleAccessor,
     initiator_entry: usize,
 ) {
-    if HAND_TEAM_AUTHORITY_ACTIVE {
+    let teams = &*(&raw const HAND_TEAMS);
+    if let Some(master_entry) = hand_team_of(teams, initiator_entry) {
+        let Some(team) = teams[master_entry] else { return };
         for flags in [
             &raw mut BARK,
             &raw mut PUNCH,
@@ -2682,16 +2953,16 @@ unsafe fn sync_hand_team_authority_from_flags(
             &raw mut LASER,
             &raw mut SCRATCH_BLOW,
         ] {
-            sync_hand_team_signal(&mut *flags, HAND_TEAM_MASTER_ENTRY, HAND_TEAM_CRAZY_ENTRY);
+            sync_hand_team_signal(&mut *flags, master_entry, team.crazy_entry);
         }
         return;
     }
     let action = shared_hand_action(initiator_entry);
-    if action == 0
-        || action == HAND_TEAM_ACTION_FINDER
-        || initiator_boma.is_null()
-        || MASTER_TEAM[ENTRY_ID] != CRAZY_TEAM[ENTRY_ID_2]
-    {
+    if action == 0 || action == HAND_TEAM_ACTION_FINDER {
+        return;
+    }
+    if initiator_boma.is_null() || MASTER_TEAM[ENTRY_ID] != CRAZY_TEAM[ENTRY_ID_2] {
+        clear_hand_team_command(initiator_entry);
         return;
     }
 
@@ -2714,122 +2985,34 @@ unsafe fn sync_hand_team_authority_from_flags(
                 initiator_boma,
             )
         } else {
+            clear_hand_team_command(initiator_entry);
             return;
         };
 
-    if master_entry < 8 && crazy_entry < 8 {
-        let _ = begin_hand_team_authority(
+    // A command whose pair cannot start must not linger and fire later.
+    if !(master_entry < 8
+        && crazy_entry < 8
+        && begin_hand_team_authority(
             action,
             initiator_entry,
             master_entry,
             master_boma,
             crazy_entry,
             crazy_boma,
-        );
-    }
-}
-
-#[inline(always)]
-unsafe fn hand_team_native_action_still_active(
-    action: i32,
-    master_boma: *mut BattleObjectModuleAccessor,
-    crazy_boma: *mut BattleObjectModuleAccessor,
-) -> bool {
-    if master_boma.is_null() || crazy_boma.is_null() {
-        return false;
-    }
-
-    let master_status = StatusModule::status_kind(master_boma);
-    let crazy_status = StatusModule::status_kind(crazy_boma);
-    let master_motion = MotionModule::motion_kind(master_boma);
-    let crazy_motion = MotionModule::motion_kind(crazy_boma);
-
-    let motion_is = |motion: u64, name: &str| motion == smash::hash40(name);
-    match action {
-        HAND_TEAM_ACTION_BARK => {
-            master_status == *ITEM_MASTERHAND_STATUS_KIND_BARK
-                || motion_is(master_motion, "bark")
-                || motion_is(crazy_motion, "bark")
-        }
-        HAND_TEAM_ACTION_PUNCH => {
-            master_status == *ITEM_MASTERHAND_STATUS_KIND_GOOPAA
-                || motion_is(master_motion, "goopaa")
-                || motion_is(crazy_motion, "taggoopaa")
-        }
-        HAND_TEAM_ACTION_SHOCK => {
-            master_status == *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_START
-                || master_status == *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK
-                || master_status == *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_END
-                || motion_is(master_motion, "electroshock_start")
-                || motion_is(master_motion, "electroshock")
-                || motion_is(master_motion, "electroshock_end")
-                || motion_is(crazy_motion, "electroshock_start")
-                || motion_is(crazy_motion, "electroshock")
-                || motion_is(crazy_motion, "electroshock_end")
-        }
-        HAND_TEAM_ACTION_LASER => {
-            master_status == *ITEM_MASTERHAND_STATUS_KIND_WFINGER_BEAM_START
-                || crazy_status == *ITEM_CRAZYHAND_STATUS_KIND_WFINGER_BEAM_START
-                || motion_is(master_motion, "wfinger_beam_start")
-                || motion_is(master_motion, "finger_beam")
-                || motion_is(crazy_motion, "wfinger_beam_start")
-                || motion_is(crazy_motion, "finger_beam")
-        }
-        HAND_TEAM_ACTION_SCRATCH => {
-            master_status == *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW_START
-                || master_status == *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW_LOOP
-                || master_status == *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW
-                || crazy_status == *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW_START
-                || crazy_status == *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW_LOOP
-                || crazy_status == *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW
-        }
-        HAND_TEAM_ACTION_FINDER => {
-            master_status == *ITEM_MASTERHAND_STATUS_KIND_FINDER
-                || crazy_status == *ITEM_CRAZYHAND_STATUS_KIND_FINDER
-        }
-        _ => false,
-    }
-}
-
-#[inline(always)]
-unsafe fn maybe_finish_hand_team_authority(reason: &str) {
-    if !HAND_TEAM_AUTHORITY_ACTIVE || HAND_TEAM_ACTION == HAND_TEAM_ACTION_FINDER {
-        return;
-    }
-    if shared_hand_action(HAND_TEAM_MASTER_ENTRY) == 0
-        && shared_hand_action(HAND_TEAM_CRAZY_ENTRY) == 0
+        ))
     {
-        let master_boma =
-            if HAND_TEAM_MASTER_ID != 0 && sv_battle_object::is_active(HAND_TEAM_MASTER_ID) {
-                sv_battle_object::module_accessor(HAND_TEAM_MASTER_ID)
-            } else {
-                core::ptr::null_mut()
-            };
-        let crazy_boma =
-            if HAND_TEAM_CRAZY_ID != 0 && sv_battle_object::is_active(HAND_TEAM_CRAZY_ID) {
-                sv_battle_object::module_accessor(HAND_TEAM_CRAZY_ID)
-            } else {
-                core::ptr::null_mut()
-            };
-        if !hand_team_native_action_still_active(HAND_TEAM_ACTION, master_boma, crazy_boma) {
-            release_hand_team_authority(reason);
-        }
-    } else if !hand_team_native_action_still_active(
-        HAND_TEAM_ACTION,
-        if HAND_TEAM_MASTER_ID != 0 && sv_battle_object::is_active(HAND_TEAM_MASTER_ID) {
-            sv_battle_object::module_accessor(HAND_TEAM_MASTER_ID)
-        } else {
-            core::ptr::null_mut()
-        },
-        if HAND_TEAM_CRAZY_ID != 0 && sv_battle_object::is_active(HAND_TEAM_CRAZY_ID) {
-            sv_battle_object::module_accessor(HAND_TEAM_CRAZY_ID)
-        } else {
-            core::ptr::null_mut()
-        },
-    ) {
-        // A shared flag can be cleared by a failed native transition. Do not
-        // leave the temporary ownership barrier installed in that case.
-        release_hand_team_authority(reason);
+        clear_hand_team_command(initiator_entry);
+    }
+}
+
+#[inline(always)]
+unsafe fn clear_hand_team_command(entry: usize) {
+    if entry < 8 {
+        BARK[entry] = false;
+        PUNCH[entry] = false;
+        SHOCK[entry] = false;
+        LASER[entry] = false;
+        SCRATCH_BLOW[entry] = false;
     }
 }
 
@@ -2851,7 +3034,7 @@ unsafe fn reset_mastercrazy_shared_runtime() {
     if HAND_ENTRANCE_AUTHORITY_ACTIVE {
         return;
     }
-    release_hand_team_authority("runtime_reset");
+    release_all_hand_teams("runtime_reset");
     BARK = [false; 8];
     PUNCH = [false; 8];
     SHOCK = [false; 8];
@@ -2916,10 +3099,8 @@ unsafe fn reset_master_runtime_for_spawn() {
     SHOCK[ENTRY_ID] = false;
     LASER[ENTRY_ID] = false;
     SCRATCH_BLOW[ENTRY_ID] = false;
-    if HAND_TEAM_AUTHORITY_ACTIVE
-        && (ENTRY_ID == HAND_TEAM_MASTER_ENTRY || ENTRY_ID == HAND_TEAM_CRAZY_ENTRY)
-    {
-        release_hand_team_authority("participant_respawn");
+    if let Some(master_entry) = hand_team_of(&*(&raw const HAND_TEAMS), ENTRY_ID) {
+        release_hand_team_authority(master_entry, "participant_respawn");
     }
 }
 
@@ -2930,6 +3111,7 @@ unsafe fn reset_crazy_runtime_for_spawn() {
     {
         clear_finder_runtime_with_reason("crazy_spawn_reset");
     }
+    end_finder_shrink(ENTRY_ID_2);
     CRAZY_STATE[ENTRY_ID_2].jump_start = false;
     CRAZY_STATE[ENTRY_ID_2].stop = false;
     CRAZY_KUMO_ACTIVE[ENTRY_ID_2] = false;
@@ -2941,10 +3123,8 @@ unsafe fn reset_crazy_runtime_for_spawn() {
     SHOCK[ENTRY_ID_2] = false;
     LASER[ENTRY_ID_2] = false;
     SCRATCH_BLOW[ENTRY_ID_2] = false;
-    if HAND_TEAM_AUTHORITY_ACTIVE
-        && (ENTRY_ID_2 == HAND_TEAM_MASTER_ENTRY || ENTRY_ID_2 == HAND_TEAM_CRAZY_ENTRY)
-    {
-        release_hand_team_authority("participant_respawn");
+    if let Some(master_entry) = hand_team_of(&*(&raw const HAND_TEAMS), ENTRY_ID_2) {
+        release_hand_team_authority(master_entry, "participant_respawn");
     }
 }
 
@@ -2959,7 +3139,7 @@ pub unsafe fn invalidate_transition_tracking(entry_id: usize) {
         || BOSS_ID_2[entry] != 0
         || MASTER_EXISTS[entry]
         || CRAZY_EXISTS[entry]
-        || HAND_TEAM_AUTHORITY_ACTIVE
+        || any_hand_team()
         || HAND_ENTRANCE_AUTHORITY_ACTIVE
         || FINDER
         || FINDER_BASE_RANGE_CAPTURED;
@@ -3050,18 +3230,7 @@ pub unsafe fn invalidate_transition_tracking(entry_id: usize) {
     // Both authority records are invalidated without touching their objects.
     // The done latch prevents a stale entrance discovery from re-requesting
     // Entry2 during the remainder of the native transition.
-    HAND_TEAM_AUTHORITY_ACTIVE = false;
-    HAND_TEAM_ACTION = 0;
-    HAND_TEAM_INITIATOR_ENTRY = usize::MAX;
-    HAND_TEAM_MASTER_ENTRY = usize::MAX;
-    HAND_TEAM_CRAZY_ENTRY = usize::MAX;
-    HAND_TEAM_MASTER_ID = 0;
-    HAND_TEAM_CRAZY_ID = 0;
-    HAND_TEAM_MASTER_PLAYER_WAS_SET = false;
-    HAND_TEAM_CRAZY_PLAYER_WAS_SET = false;
-    HAND_TEAM_REQUESTED_MASTER_STATUS = -1;
-    HAND_TEAM_REQUESTED_CRAZY_STATUS = -1;
-    HAND_TEAM_LAST_STATUS_SIGNATURE = u64::MAX;
+    HAND_TEAMS = [None; 8];
     HAND_ENTRANCE_AUTHORITY_ACTIVE = false;
     HAND_ENTRANCE_MASTER_ENTRY = usize::MAX;
     HAND_ENTRANCE_CRAZY_ENTRY = usize::MAX;
@@ -3953,8 +4122,14 @@ fn nro_hook(info: &skyline::nro::NroInfo) {
             skyline::install_hook!(mh_iron_ball_throw_sub);
             MH_KENZAN_NEEDLE_SUB += module_base;
             skyline::install_hook!(mh_kenzan_needle_sub);
+            CH_PARTNER_GETTER += module_base;
+            skyline::install_hook!(ch_partner_getter);
+            for offset in CH_COMPOUND_WAIT_FNS {
+                skyline::hooks::A64InlineHook((module_base + offset) as _, ch_compound_wait as _);
+            }
+            skyline::install_hook!(master_team_owner_id);
             println!(
-                "[PB][HandItemHooks] version={}.{}.{} master_hooks=true chariot_hooks={} wait_time=0x54cd90 chakram=0x5643f0 iron_ball=0x569d50 kenzan_needle=0x56e7f0",
+                "[PB][HandItemHooks] version={}.{}.{} master_hooks=true chariot_hooks={} wait_time=0x54cd90 chakram=0x5643f0 iron_ball=0x569d50 kenzan_needle=0x56e7f0 crazy_partner=0x37ab10 crazy_compound_wait=0x368ac0,0x368c30",
                 version.0, version.1, version.2, legacy_hooks
             );
         });
@@ -4130,7 +4305,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             == *FIGHTER_STATUS_KIND_REBIRTH
                         && StatusModule::status_kind(module_accessor) != *FIGHTER_STATUS_KIND_DEAD
                         && !MASTER_STATE[ENTRY_ID].stop
-                        && !CONFIG.options.boss_respawn.unwrap_or(false)
+                        && !crate::config::boss_respawn()
                     {
                         StatusModule::change_status_request_from_script(
                             module_accessor,
@@ -4145,7 +4320,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             != *FIGHTER_STATUS_KIND_STANDBY
                         && StatusModule::status_kind(module_accessor) != *FIGHTER_STATUS_KIND_DEAD
                         && MASTER_STATE[ENTRY_ID].stop
-                        && !CONFIG.options.boss_respawn.unwrap_or(false)
+                        && !crate::config::boss_respawn()
                     {
                         StatusModule::change_status_request_from_script(
                             module_accessor,
@@ -4166,9 +4341,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         && ModelModule::scale(module_accessor) == 0.0001
                         && StatusModule::status_kind(module_accessor)
                             == *FIGHTER_STATUS_KIND_REBIRTH
+                        && !boss_helpers::hold_for_dying_boss(
+                            module_accessor,
+                            MASTER_STATE[ENTRY_ID].dead && !MASTER_STATE[ENTRY_ID].stop,
+                        )
                     {
                         if smash::app::smashball::is_training_mode()
-                            || CONFIG.options.boss_respawn.unwrap_or(false)
+                            || crate::config::boss_respawn()
                         {
                             StatusModule::change_status_request_from_script(
                                 module_accessor,
@@ -4232,7 +4411,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if WorkModule::get_float(boss_boma, *ITEM_INSTANCE_WORK_FLOAT_HP) != 999.0 {
                             let sub_hp = 999.0
                                 - WorkModule::get_float(boss_boma, *ITEM_INSTANCE_WORK_FLOAT_HP);
-                            DamageModule::add_damage(module_accessor, sub_hp, 0);
+                            // A dead boss's item keeps losing HP; in Stamina that KO'd the waiting host.
+                            if !MASTER_STATE[ENTRY_ID].dead {
+                                DamageModule::add_damage(module_accessor, sub_hp, 0);
+                            }
                             WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
                         }
                         if configure_boss_owner_mode(boss_boma, ENTRY_ID) == Some(true) {
@@ -4268,7 +4450,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         );
                         if StatusModule::status_kind(boss_boma) == *ITEM_MASTERHAND_STATUS_KIND_BARK
                             && !CRAZY_USABLE[ENTRY_ID_2]
-                            && !HAND_TEAM_AUTHORITY_ACTIVE
+                            && !in_hand_team(ENTRY_ID)
                         {
                             BARK[ENTRY_ID] = false;
                             StatusModule::change_status_request_from_script(
@@ -4299,7 +4481,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         && !MASTER_STATE[ENTRY_ID].dead
                         && !(FINDER
                             && (ENTRY_ID == FINDER_MASTER_ENTRY || ENTRY_ID == FINDER_CRAZY_ENTRY))
-                        && !HAND_TEAM_AUTHORITY_ACTIVE
+                        && !in_hand_team(ENTRY_ID)
                         && BOSS_ID[boss_helpers::entry_id(module_accessor)] != 0
                     {
                         let boss_boma = sv_battle_object::module_accessor(
@@ -4331,11 +4513,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         SHOCK[ENTRY_ID] = false;
                                         LASER[ENTRY_ID] = false;
                                         SCRATCH_BLOW[ENTRY_ID] = false;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma,
-                                            *ITEM_MASTERHAND_STATUS_KIND_BARK,
-                                            true,
-                                        );
+                                        // The pair driver starts both hands' halves together (Crazy Hand's compound wait).
                                     }
                                 }
                             } else if MASTER_STATE[ENTRY_ID].controllable == false
@@ -4360,11 +4538,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         SHOCK[ENTRY_ID] = false;
                                         LASER[ENTRY_ID] = false;
                                         SCRATCH_BLOW[ENTRY_ID] = true;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma,
-                                            *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW_START,
-                                            true,
-                                        );
+                                        // The pair driver starts both hands' halves together (Crazy Hand's compound wait).
                                     }
                                 }
                             } else if MASTER_STATE[ENTRY_ID].controllable == false
@@ -4387,11 +4561,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         SHOCK[ENTRY_ID] = true;
                                         LASER[ENTRY_ID] = false;
                                         SCRATCH_BLOW[ENTRY_ID] = false;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma,
-                                            *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_START,
-                                            true,
-                                        );
+                                        // The pair driver starts both hands' halves together (Crazy Hand's compound wait).
                                     }
                                 }
                             }
@@ -4411,6 +4581,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         );
                         crate::aim::tick(ENTRY_ID, fighter.lua_state_agent, module_accessor, boss_boma, !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID));
                         if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) == false
+                            && !hand_team_authority_active_for_boma(boss_boma)
                             && StatusModule::status_kind(boss_boma)
                                 != *ITEM_MASTERHAND_STATUS_KIND_GOOPAA
                             && StatusModule::status_kind(boss_boma)
@@ -4493,7 +4664,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 BOSS_ID[boss_helpers::entry_id(module_accessor)],
                             );
                             if MASTER_STATE[ENTRY_ID].stop == false
-                                && CONFIG.options.boss_respawn.unwrap_or(false)
+                                && crate::config::boss_respawn()
                                 && StatusModule::status_kind(module_accessor)
                                     != *FIGHTER_STATUS_KIND_STANDBY
                             {
@@ -4520,17 +4691,17 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 );
                                 ItemModule::remove_all(module_accessor);
                                 if MASTER_STATE[ENTRY_ID].stop == false
-                                    && CONFIG.options.boss_respawn.unwrap_or(false)
+                                    && crate::config::boss_respawn()
                                 {
                                     StatusModule::change_status_request_from_script(
                                         module_accessor,
-                                        *FIGHTER_STATUS_KIND_DEAD,
+                                        boss_helpers::host_death(module_accessor),
                                         true,
                                     );
                                     MASTER_STATE[ENTRY_ID].stop = true;
                                 }
                                 if MASTER_STATE[ENTRY_ID].stop == false
-                                    && !CONFIG.options.boss_respawn.unwrap_or(false)
+                                    && !crate::config::boss_respawn()
                                 {
                                     boss_helpers::request_hidden_host_stock_drain(
                                         module_accessor,
@@ -4572,10 +4743,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         };
                                         PostureModule::set_rot(boss_boma, &vec3, 0);
                                     }
+                                    let native_finish = crate::boss_finish::native(boss_boma);
                                     if MotionModule::frame(boss_boma) == 0.0 {
-                                        smash_script::macros::CAM_ZOOM_IN_arg5(
-                                            fighter, 0.0, 0.0, 5.0, 0.0, 0.0,
-                                        );
+                                        if !native_finish {
+                                            smash_script::macros::CAM_ZOOM_IN_arg5(
+                                                fighter, 0.0, 0.0, 5.0, 0.0, 0.0,
+                                            );
+                                        }
                                         smash_script::macros::EFFECT_OFF_KIND(
                                             fighter,
                                             Hash40::new("sys_dead"),
@@ -4621,20 +4795,22 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             false,
                                         );
                                     }
-                                    if MotionModule::frame(boss_boma) == 0.5 {
+                                    if !native_finish && MotionModule::frame(boss_boma) == 0.5 {
                                         SlowModule::set_whole(module_accessor, 100, 0);
                                     }
-                                    if MotionModule::frame(boss_boma) == 1.0 {
+                                    if !native_finish && MotionModule::frame(boss_boma) == 1.0 {
                                         SlowModule::clear_whole(module_accessor);
                                         SlowModule::set_whole(module_accessor, 10, 0);
                                         CameraModule::reset_all(module_accessor);
                                     }
-                                    if MotionModule::frame(boss_boma) >= 1.1 {
+                                    if !native_finish && MotionModule::frame(boss_boma) >= 1.1 {
                                         CameraModule::reset_all(module_accessor);
                                     }
                                     if MotionModule::frame(boss_boma) >= 5.0 {
-                                        CameraModule::reset_all(module_accessor);
-                                        smash_script::macros::CAM_ZOOM_OUT(fighter);
+                                        if !native_finish {
+                                            CameraModule::reset_all(module_accessor);
+                                            smash_script::macros::CAM_ZOOM_OUT(fighter);
+                                        }
                                         smash_script::macros::EFFECT_OFF_KIND(
                                             fighter,
                                             Hash40::new("sys_bg_criticalhit"),
@@ -4647,7 +4823,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             true,
                                             false,
                                         );
-                                        SlowModule::clear_whole(module_accessor);
+                                        if !native_finish {
+                                            SlowModule::clear_whole(module_accessor);
+                                        }
                                     }
                                     if MotionModule::frame(boss_boma)
                                         >= MotionModule::end_frame(boss_boma)
@@ -4721,6 +4899,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     false,
                                     false,
                                 );
+                                stop_single_entrance_sounds(boss_boma);
                             }
                         }
                         if MotionModule::motion_kind(boss_boma) == smash::hash40("entry2") {
@@ -4829,6 +5008,15 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     }
 
                     if MASTER_STATE[ENTRY_ID].dead == false {
+                        if FINDER
+                            && (ENTRY_ID == FINDER_MASTER_ENTRY || ENTRY_ID == FINDER_CRAZY_ENTRY)
+                        {
+                            hold_finder_host(
+                                fighter.lua_state_agent,
+                                module_accessor,
+                                BOSS_ID[boss_helpers::entry_id(module_accessor)],
+                            );
+                        }
                         // SET POS AND STOPS OUT OF BOUNDS
                         if !(FINDER
                             && (ENTRY_ID == FINDER_MASTER_ENTRY || ENTRY_ID == FINDER_CRAZY_ENTRY))
@@ -4854,369 +5042,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     }
                                 }
                             }
-                            let x = PostureModule::pos_x(boss_boma);
-                            let y = PostureModule::pos_y(boss_boma);
-                            let z = PostureModule::pos_z(boss_boma);
-                            let boss_pos = Vector3f {
-                                x: x,
-                                y: y + 20.0,
-                                z: z,
-                            };
-                            if !MASTER_STATE[ENTRY_ID].controllable
-                                || boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                    == true
-                            {
-                                if PostureModule::pos_y(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0) + 160.0
-                                {
-                                    let boss_y_pos_2 = Vector3f {
-                                        x: x,
-                                        y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                {
-                                    let boss_x_pos_1 = Vector3f {
-                                        x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0) + 100.0
-                                {
-                                    let boss_x_pos_2 = Vector3f {
-                                        x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                } else if PostureModule::pos_y(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                {
-                                    let boss_y_pos_1 = Vector3f {
-                                        x: x,
-                                        y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: x,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                } else {
-                                    PostureModule::set_pos(module_accessor, &boss_pos);
-                                }
-                            } else {
-                                if PostureModule::pos_y(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0) + 160.0
-                                {
-                                    let boss_y_pos_2 = Vector3f {
-                                        x: x,
-                                        y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                {
-                                    let boss_x_pos_1 = Vector3f {
-                                        x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0) + 100.0
-                                {
-                                    let boss_x_pos_2 = Vector3f {
-                                        x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                } else if PostureModule::pos_y(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                {
-                                    let boss_y_pos_1 = Vector3f {
-                                        x: x,
-                                        y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: x,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                } else {
-                                    PostureModule::set_pos(module_accessor, &boss_pos);
-                                }
-                            }
+                            boss_helpers::keep_boss_in_dead_range(
+                                dead_range(fighter.lua_state_agent),
+                                module_accessor,
+                                boss_boma,
+                                MASTER_STATE[ENTRY_ID].controllable && !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID),
+                                20.0,
+                            );
                             if master_should_clamp_floor(boss_boma) {
                                 boss_helpers::clamp_flying_boss_floor(
                                     module_accessor,
@@ -5352,92 +5184,6 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     }
 
                     if sv_information::is_ready_go() == true && !MASTER_STATE[ENTRY_ID].dead {
-                        if StatusModule::status_kind(boss_boma)
-                            == *ITEM_MASTERHAND_STATUS_KIND_WFINGER_BEAM_START
-                        {
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma) == 1.0 {
-                                // right
-                                let master_pos = Vector3f {
-                                    x: CRAZY_X_POS[ENTRY_ID_2] + 100.0,
-                                    y: CRAZY_Y_POS[ENTRY_ID_2],
-                                    z: CRAZY_Z_POS[ENTRY_ID_2],
-                                };
-                                PostureModule::set_pos(boss_boma, &master_pos);
-                            }
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma) == -1.0 {
-                                // left
-                                let master_pos = Vector3f {
-                                    x: CRAZY_X_POS[ENTRY_ID_2] - 100.0,
-                                    y: CRAZY_Y_POS[ENTRY_ID_2],
-                                    z: CRAZY_Z_POS[ENTRY_ID_2],
-                                };
-                                PostureModule::set_pos(boss_boma, &master_pos);
-                            }
-                        }
-                        if StatusModule::status_kind(boss_boma) == *ITEM_MASTERHAND_STATUS_KIND_BARK
-                        {
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 95.0
-                                && MotionModule::frame(boss_boma)
-                                    <= MotionModule::end_frame(boss_boma) - 92.0
-                            {
-                                MotionModule::set_rate(boss_boma, 0.1);
-                                smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                    boss_boma, 0.1,
-                                );
-                            } else {
-                                MotionModule::set_rate(boss_boma, 1.0);
-                                smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                    boss_boma, 1.0,
-                                );
-                            }
-                            if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                == false
-                            {
-                                if MotionModule::frame(boss_boma)
-                                    >= MotionModule::end_frame(boss_boma) - 10.0
-                                {
-                                    MASTER_STATE[ENTRY_ID].controllable = true;
-                                    BARK[ENTRY_ID] = false;
-                                }
-                            }
-                            if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                == true
-                            {
-                                if MotionModule::frame(boss_boma)
-                                    >= MotionModule::end_frame(boss_boma) - 10.0
-                                {
-                                    BARK[ENTRY_ID] = false;
-                                }
-                            }
-                        }
-                        if StatusModule::status_kind(boss_boma)
-                            == *ITEM_MASTERHAND_STATUS_KIND_WFINGER_BEAM_START
-                        {
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 10.0
-                            {
-                                LASER[ENTRY_ID] = false;
-                            }
-                        }
-                        if StatusModule::status_kind(boss_boma)
-                            == *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW
-                        {
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 10.0
-                            {
-                                SCRATCH_BLOW[ENTRY_ID] = false;
-                            }
-                        }
-                        if StatusModule::status_kind(boss_boma)
-                            == *ITEM_MASTERHAND_STATUS_KIND_GOOPAA
-                        {
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 10.0
-                            {
-                                PUNCH[ENTRY_ID] = false;
-                            }
-                        }
                         sync_hand_team_authority_from_flags(boss_boma, ENTRY_ID);
                         let hand_team_active = hand_team_authority_active_for_boma(boss_boma);
                         if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) == true {
@@ -5473,50 +5219,6 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             }
                             MASTER_STATE[ENTRY_ID].controllable = false;
                         }
-                        if MotionModule::motion_kind(boss_boma)
-                            == smash::hash40("electroshock_start")
-                            && SHOCK[ENTRY_ID]
-                        {
-                            MotionModule::set_rate(boss_boma, 1.0);
-                            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 1.0,
-                            );
-                            MASTER_STATE[ENTRY_ID].controllable = false;
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 5.0
-                                && !MASTER_STATE[ENTRY_ID].dead
-                            {
-                                StatusModule::change_status_request_from_script(
-                                    boss_boma,
-                                    *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK,
-                                    true,
-                                );
-                            }
-                        }
-                        if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) == false
-                            && StatusModule::status_kind(boss_boma)
-                                == *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_END
-                            && !MASTER_STATE[ENTRY_ID].controllable
-                            && SHOCK[ENTRY_ID]
-                        {
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 5.0
-                            {
-                                MASTER_STATE[ENTRY_ID].controllable = true;
-                                SHOCK[ENTRY_ID] = false;
-                            }
-                        }
-                        if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) == true
-                            && StatusModule::status_kind(boss_boma)
-                                == *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_END
-                            && SHOCK[ENTRY_ID]
-                        {
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 5.0
-                            {
-                                SHOCK[ENTRY_ID] = false;
-                            }
-                        }
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MASTERHAND_STATUS_KIND_WAIT_CHASE
                             || StatusModule::status_kind(boss_boma)
@@ -5533,97 +5235,6 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             MASTER_USABLE[ENTRY_ID] = false;
                         }
 
-                        if PUNCH[ENTRY_ID]
-                            && StatusModule::status_kind(boss_boma)
-                                != *ITEM_MASTERHAND_STATUS_KIND_GOOPAA
-                            && CRAZY_EXISTS[ENTRY_ID_2]
-                            && !MASTER_STATE[ENTRY_ID].dead
-                            && MASTER_USABLE[ENTRY_ID]
-                        {
-                            MASTER_STATE[ENTRY_ID].controllable = false;
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma) == 1.0 {
-                                // right
-                                if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                    == true
-                                {
-                                    let master_pos = Vector3f {
-                                        x: CRAZY_X_POS[ENTRY_ID_2] - 130.0,
-                                        y: CRAZY_Y_POS[ENTRY_ID_2] + 15.0,
-                                        z: CRAZY_Z_POS[ENTRY_ID_2],
-                                    };
-                                    PostureModule::set_pos(boss_boma, &master_pos);
-                                } else {
-                                    let master_pos = Vector3f {
-                                        x: CRAZY_X_POS[ENTRY_ID_2] - 130.0,
-                                        y: CRAZY_Y_POS[ENTRY_ID_2] + 10.0,
-                                        z: CRAZY_Z_POS[ENTRY_ID_2],
-                                    };
-                                    PostureModule::set_pos(boss_boma, &master_pos);
-                                }
-                            }
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma) == -1.0 {
-                                // left
-                                if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                    == true
-                                {
-                                    let master_pos = Vector3f {
-                                        x: CRAZY_X_POS[ENTRY_ID_2] + 130.0,
-                                        y: CRAZY_Y_POS[ENTRY_ID_2] + 15.0,
-                                        z: CRAZY_Z_POS[ENTRY_ID_2],
-                                    };
-                                    PostureModule::set_pos(boss_boma, &master_pos);
-                                } else {
-                                    let master_pos = Vector3f {
-                                        x: CRAZY_X_POS[ENTRY_ID_2] + 130.0,
-                                        y: CRAZY_Y_POS[ENTRY_ID_2] + 10.0,
-                                        z: CRAZY_Z_POS[ENTRY_ID_2],
-                                    };
-                                    PostureModule::set_pos(boss_boma, &master_pos);
-                                }
-                            }
-                            StatusModule::change_status_request_from_script(
-                                boss_boma,
-                                *ITEM_MASTERHAND_STATUS_KIND_GOOPAA,
-                                true,
-                            );
-                        }
-                        if PUNCH[ENTRY_ID]
-                            && !MASTER_STATE[ENTRY_ID].dead
-                            && StatusModule::status_kind(boss_boma)
-                                == *ITEM_MASTERHAND_STATUS_KIND_GOOPAA
-                            && MASTER_USABLE[ENTRY_ID]
-                        {
-                            MotionModule::set_rate(boss_boma, 1.15);
-                            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 1.15,
-                            );
-                            if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                == true
-                            {
-                                let master_pos = Vector3f {
-                                    x: MASTER_X_POS[ENTRY_ID],
-                                    y: CRAZY_Y_POS[ENTRY_ID_2] + 15.0,
-                                    z: CRAZY_Z_POS[ENTRY_ID_2],
-                                };
-                                PostureModule::set_pos(boss_boma, &master_pos);
-                            } else {
-                                let master_pos = Vector3f {
-                                    x: MASTER_X_POS[ENTRY_ID],
-                                    y: CRAZY_Y_POS[ENTRY_ID_2] + 10.0,
-                                    z: CRAZY_Z_POS[ENTRY_ID_2],
-                                };
-                                PostureModule::set_pos(boss_boma, &master_pos);
-                            }
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 10.0
-                            {
-                                if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                    == false
-                                {
-                                    MASTER_STATE[ENTRY_ID].controllable = true;
-                                }
-                            }
-                        }
 
                         if (FINDER
                             && (ENTRY_ID == FINDER_MASTER_ENTRY || ENTRY_ID == FINDER_CRAZY_ENTRY))
@@ -5671,58 +5282,6 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             );
                         }
 
-                        if LASER[ENTRY_ID]
-                            && StatusModule::status_kind(boss_boma)
-                                != *ITEM_MASTERHAND_STATUS_KIND_WFINGER_BEAM_START
-                            && CRAZY_EXISTS[ENTRY_ID_2]
-                            && !MASTER_STATE[ENTRY_ID].dead
-                            && MASTER_USABLE[ENTRY_ID]
-                        {
-                            MASTER_STATE[ENTRY_ID].controllable = false;
-                            MotionModule::set_rate(boss_boma, 1.0);
-                            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 1.0,
-                            );
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma) == 1.0 {
-                                // right
-                                let master_pos = Vector3f {
-                                    x: CRAZY_X_POS[ENTRY_ID_2] + 130.0,
-                                    y: CRAZY_Y_POS[ENTRY_ID_2],
-                                    z: CRAZY_Z_POS[ENTRY_ID_2],
-                                };
-                                PostureModule::set_pos(boss_boma, &master_pos);
-                            }
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma) == -1.0 {
-                                // left
-                                let master_pos = Vector3f {
-                                    x: CRAZY_X_POS[ENTRY_ID_2] - 130.0,
-                                    y: CRAZY_Y_POS[ENTRY_ID_2],
-                                    z: CRAZY_Z_POS[ENTRY_ID_2],
-                                };
-                                PostureModule::set_pos(boss_boma, &master_pos);
-                            }
-                            StatusModule::change_status_request_from_script(
-                                boss_boma,
-                                *ITEM_MASTERHAND_STATUS_KIND_WFINGER_BEAM_START,
-                                true,
-                            );
-                        }
-                        if LASER[ENTRY_ID]
-                            && !MASTER_STATE[ENTRY_ID].dead
-                            && StatusModule::status_kind(boss_boma)
-                                == *ITEM_MASTERHAND_STATUS_KIND_WFINGER_BEAM_START
-                            && MASTER_USABLE[ENTRY_ID]
-                        {
-                            if MotionModule::frame(boss_boma)
-                                >= MotionModule::end_frame(boss_boma) - 10.0
-                            {
-                                if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                    == false
-                                {
-                                    MASTER_STATE[ENTRY_ID].controllable = true;
-                                }
-                            }
-                        }
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MASTERHAND_STATUS_KIND_SATELLITE_GUN_START
                         {
@@ -5967,26 +5526,8 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_HOMING
                         {
+                            // The stick steers the homing in aim.rs.
                             MotionModule::set_rate(boss_boma, 2.0);
-                            //BOSS POSITION
-                            //Boss Control Stick Movement
-                            if ControlModule::get_stick_x(module_accessor) <= 0.001 {
-                                let pos = Vector3f {
-                                    x: ControlModule::get_stick_x(module_accessor) * 1.2,
-                                    y: 0.0,
-                                    z: 0.0,
-                                };
-                                PostureModule::add_pos(boss_boma, &pos);
-                            }
-
-                            if ControlModule::get_stick_x(module_accessor) >= -0.001 {
-                                let pos = Vector3f {
-                                    x: ControlModule::get_stick_x(module_accessor) * 1.2,
-                                    y: 0.0,
-                                    z: 0.0,
-                                };
-                                PostureModule::add_pos(boss_boma, &pos);
-                            }
                         }
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_END
@@ -6921,7 +6462,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     MASTER_STATE[ENTRY_ID].controllable = true;
                                 }
                             }
-                            if MotionModule::motion_kind(boss_boma) == smash::hash40("wait") {
+                            // A team move's compound wait plays `wait` too; the hand stays the move's.
+                            if MotionModule::motion_kind(boss_boma) == smash::hash40("wait")
+                                && !hand_team_authority_active_for_boma(boss_boma)
+                            {
                                 MASTER_STATE[ENTRY_ID].controllable = true;
                             }
                             if StatusModule::status_kind(boss_boma)
@@ -7168,9 +6712,12 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             if StatusModule::status_kind(boss_boma)
                                 == *ITEM_MASTERHAND_STATUS_KIND_COMPOUND_ATTACK_WAIT
                             {
+                                // The game moves the hand into place for the team move here; the stick
+                                // would move or turn it off its mark.
                                 MASTER_STATE[ENTRY_ID].controllable = !(FINDER
                                     && (ENTRY_ID == FINDER_MASTER_ENTRY
-                                        || ENTRY_ID == FINDER_CRAZY_ENTRY));
+                                        || ENTRY_ID == FINDER_CRAZY_ENTRY))
+                                    && !hand_team_authority_active_for_boma(boss_boma);
                             }
                             if StatusModule::status_kind(boss_boma)
                                 == *ITEM_MASTERHAND_STATUS_KIND_WAIT_TIME
@@ -8134,18 +7681,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             SCRATCH_BLOW[ENTRY_ID] = false;
                                             CONTROLLER_X_MASTER[ENTRY_ID] = 0.0;
                                             CONTROLLER_Y_MASTER[ENTRY_ID] = 0.0;
-                                            let z = PostureModule::pos_z(boss_boma);
-                                            let module_pos = Vector3f {
-                                                x: 50.0,
-                                                y: 25.0,
-                                                z: z,
-                                            };
-                                            PostureModule::set_pos(boss_boma, &module_pos);
-                                            StatusModule::change_status_request_from_script(
-                                                boss_boma,
-                                                *ITEM_MASTERHAND_STATUS_KIND_ELECTROSHOCK_START,
-                                                true,
-                                            );
+                                            // The pair driver starts both hands' halves together (Crazy Hand's compound wait).
                                         }
                                     }
                                 }
@@ -8333,11 +7869,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             SCRATCH_BLOW[ENTRY_ID] = false;
                                             CONTROLLER_X_MASTER[ENTRY_ID] = 0.0;
                                             CONTROLLER_Y_MASTER[ENTRY_ID] = 0.0;
-                                            StatusModule::change_status_request_from_script(
-                                                boss_boma,
-                                                *ITEM_MASTERHAND_STATUS_KIND_BARK,
-                                                true,
-                                            );
+                                            // The pair driver starts both hands' halves together (Crazy Hand's compound wait).
                                         }
                                     }
                                 }
@@ -8362,11 +7894,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             SCRATCH_BLOW[ENTRY_ID] = true;
                                             CONTROLLER_X_MASTER[ENTRY_ID] = 0.0;
                                             CONTROLLER_Y_MASTER[ENTRY_ID] = 0.0;
-                                            StatusModule::change_status_request_from_script(
-                                                boss_boma,
-                                                *ITEM_MASTERHAND_STATUS_KIND_SCRATCH_BLOW_START,
-                                                true,
-                                            );
+                                            // The pair driver starts both hands' halves together (Crazy Hand's compound wait).
                                         }
                                     } else {
                                         MASTER_STATE[ENTRY_ID].controllable = false;
@@ -8452,6 +7980,9 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                 return;
             }
             ENTRY_ID_2 = boss_runtime::sanitize_entry_id(boss_helpers::entry_id(module_accessor));
+            if crazy_hand_is_gone(ENTRY_ID_2) {
+                end_finder_shrink(ENTRY_ID_2);
+            }
             if hand_entrance_owns_entry(ENTRY_ID_2, true) {
                 hide_hand_host_entry_articles(module_accessor);
                 return;
@@ -8586,7 +8117,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             == *FIGHTER_STATUS_KIND_REBIRTH
                         && StatusModule::status_kind(module_accessor) != *FIGHTER_STATUS_KIND_DEAD
                         && !CRAZY_STATE[ENTRY_ID_2].stop
-                        && !CONFIG.options.boss_respawn.unwrap_or(false)
+                        && !crate::config::boss_respawn()
                     {
                         StatusModule::change_status_request_from_script(
                             module_accessor,
@@ -8601,7 +8132,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             != *FIGHTER_STATUS_KIND_STANDBY
                         && StatusModule::status_kind(module_accessor) != *FIGHTER_STATUS_KIND_DEAD
                         && CRAZY_STATE[ENTRY_ID_2].stop
-                        && !CONFIG.options.boss_respawn.unwrap_or(false)
+                        && !crate::config::boss_respawn()
                     {
                         StatusModule::change_status_request_from_script(
                             module_accessor,
@@ -8622,9 +8153,13 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                         && ModelModule::scale(module_accessor) == 0.0001
                         && StatusModule::status_kind(module_accessor)
                             == *FIGHTER_STATUS_KIND_REBIRTH
+                        && !boss_helpers::hold_for_dying_boss(
+                            module_accessor,
+                            CRAZY_STATE[ENTRY_ID_2].dead && !CRAZY_STATE[ENTRY_ID_2].stop,
+                        )
                     {
                         if smash::app::smashball::is_training_mode()
-                            || CONFIG.options.boss_respawn.unwrap_or(false)
+                            || crate::config::boss_respawn()
                         {
                             StatusModule::change_status_request_from_script(
                                 module_accessor,
@@ -8688,7 +8223,10 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                         if WorkModule::get_float(boss_boma, *ITEM_INSTANCE_WORK_FLOAT_HP) != 999.0 {
                             let sub_hp = 999.0
                                 - WorkModule::get_float(boss_boma, *ITEM_INSTANCE_WORK_FLOAT_HP);
-                            DamageModule::add_damage(module_accessor, sub_hp, 0);
+                            // A dead boss's item keeps losing HP; in Stamina that KO'd the waiting host.
+                            if !CRAZY_STATE[ENTRY_ID_2].dead {
+                                DamageModule::add_damage(module_accessor, sub_hp, 0);
+                            }
                             WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
                         }
                         if configure_boss_owner_mode(boss_boma, ENTRY_ID_2) == Some(true) {
@@ -8728,7 +8266,9 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             let boss_boma = sv_battle_object::module_accessor(
                                 BOSS_ID_2[boss_helpers::entry_id(module_accessor)],
                             );
-                            if CRAZY_STATE[ENTRY_ID_2].controllable {
+                            if CRAZY_STATE[ENTRY_ID_2].controllable
+                                && !hand_team_authority_active_for_boma(boss_boma)
+                            {
                                 MotionModule::set_rate(boss_boma, 1.0);
                                 smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
                                     boss_boma, 1.0,
@@ -8815,7 +8355,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                         && !(FINDER
                             && (ENTRY_ID_2 == FINDER_MASTER_ENTRY
                                 || ENTRY_ID_2 == FINDER_CRAZY_ENTRY))
-                        && !HAND_TEAM_AUTHORITY_ACTIVE
+                        && !in_hand_team(ENTRY_ID_2)
                         && BOSS_ID_2[boss_helpers::entry_id(module_accessor)] != 0
                     {
                         let boss_boma_2 = sv_battle_object::module_accessor(
@@ -8847,11 +8387,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                         SHOCK[ENTRY_ID_2] = false;
                                         LASER[ENTRY_ID_2] = true;
                                         SCRATCH_BLOW[ENTRY_ID_2] = false;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma_2,
-                                            *ITEM_CRAZYHAND_STATUS_KIND_WFINGER_BEAM_START,
-                                            true,
-                                        );
                                     }
                                 }
                             } else if CRAZY_STATE[ENTRY_ID_2].controllable == false
@@ -8876,21 +8411,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                         SHOCK[ENTRY_ID_2] = false;
                                         LASER[ENTRY_ID_2] = false;
                                         SCRATCH_BLOW[ENTRY_ID_2] = false;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma_2,
-                                            *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
-                                            true,
-                                        );
-                                        MotionModule::change_motion(
-                                            boss_boma_2,
-                                            Hash40::new("taggoopaa"),
-                                            0.0,
-                                            1.0,
-                                            false,
-                                            0.0,
-                                            false,
-                                            false,
-                                        );
                                     }
                                 }
                             } else if CRAZY_STATE[ENTRY_ID_2].controllable == false
@@ -8941,7 +8461,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                 BOSS_ID_2[boss_helpers::entry_id(module_accessor)],
                             );
                             if CRAZY_STATE[ENTRY_ID_2].stop == false
-                                && CONFIG.options.boss_respawn.unwrap_or(false)
+                                && crate::config::boss_respawn()
                                 && StatusModule::status_kind(module_accessor)
                                     != *FIGHTER_STATUS_KIND_STANDBY
                             {
@@ -8967,17 +8487,17 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                 );
                                 ItemModule::remove_all(module_accessor);
                                 if CRAZY_STATE[ENTRY_ID_2].stop == false
-                                    && CONFIG.options.boss_respawn.unwrap_or(false)
+                                    && crate::config::boss_respawn()
                                 {
                                     StatusModule::change_status_request_from_script(
                                         module_accessor,
-                                        *FIGHTER_STATUS_KIND_DEAD,
+                                        boss_helpers::host_death(module_accessor),
                                         true,
                                     );
                                     CRAZY_STATE[ENTRY_ID_2].stop = true;
                                 }
                                 if CRAZY_STATE[ENTRY_ID_2].stop == false
-                                    && !CONFIG.options.boss_respawn.unwrap_or(false)
+                                    && !crate::config::boss_respawn()
                                 {
                                     boss_helpers::request_hidden_host_stock_drain(
                                         module_accessor,
@@ -9020,10 +8540,13 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                         };
                                         PostureModule::set_rot(boss_boma_2, &vec3, 0);
                                     }
+                                    let native_finish = crate::boss_finish::native(boss_boma_2);
                                     if MotionModule::frame(boss_boma_2) == 0.0 {
-                                        smash_script::macros::CAM_ZOOM_IN_arg5(
-                                            fighter, 0.0, 0.0, 5.0, 0.0, 0.0,
-                                        );
+                                        if !native_finish {
+                                            smash_script::macros::CAM_ZOOM_IN_arg5(
+                                                fighter, 0.0, 0.0, 5.0, 0.0, 0.0,
+                                            );
+                                        }
                                         smash_script::macros::EFFECT_OFF_KIND(
                                             fighter,
                                             Hash40::new("sys_dead"),
@@ -9069,19 +8592,21 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                             false,
                                         );
                                     }
-                                    if MotionModule::frame(boss_boma_2) == 0.5 {
+                                    if !native_finish && MotionModule::frame(boss_boma_2) == 0.5 {
                                         SlowModule::set_whole(module_accessor, 100, 0);
                                     }
-                                    if MotionModule::frame(boss_boma_2) == 1.0 {
+                                    if !native_finish && MotionModule::frame(boss_boma_2) == 1.0 {
                                         SlowModule::clear_whole(module_accessor);
                                         SlowModule::set_whole(module_accessor, 10, 0);
                                     }
-                                    if MotionModule::frame(boss_boma_2) >= 1.1 {
+                                    if !native_finish && MotionModule::frame(boss_boma_2) >= 1.1 {
                                         CameraModule::reset_all(module_accessor);
                                     }
                                     if MotionModule::frame(boss_boma_2) >= 5.0 {
-                                        CameraModule::reset_all(module_accessor);
-                                        smash_script::macros::CAM_ZOOM_OUT(fighter);
+                                        if !native_finish {
+                                            CameraModule::reset_all(module_accessor);
+                                            smash_script::macros::CAM_ZOOM_OUT(fighter);
+                                        }
                                         smash_script::macros::EFFECT_OFF_KIND(
                                             fighter,
                                             Hash40::new("sys_bg_criticalhit"),
@@ -9094,7 +8619,9 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                             true,
                                             false,
                                         );
-                                        SlowModule::clear_whole(module_accessor);
+                                        if !native_finish {
+                                            SlowModule::clear_whole(module_accessor);
+                                        }
                                     }
                                     if MotionModule::frame(boss_boma_2)
                                         >= MotionModule::end_frame(boss_boma_2)
@@ -9171,6 +8698,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                     false,
                                     false,
                                 );
+                                stop_single_entrance_sounds(boss_boma_2);
                             }
                         }
                         if MotionModule::motion_kind(boss_boma_2) == smash::hash40("entry2") {
@@ -9217,6 +8745,14 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                         )
                     {
                         AttackModule::clear_all(boss_boma_2);
+                    }
+                    // KUMO never sets its own script speed, so it kept the last move's (up to 4.75) and its
+                    // hits came out while the hand was still rising. Keep the script on the animation.
+                    if StatusModule::status_kind(boss_boma_2) == *ITEM_CRAZYHAND_STATUS_KIND_KUMO {
+                        smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
+                            boss_boma_2,
+                            MotionModule::rate(boss_boma_2),
+                        );
                     }
 
                     if sv_information::is_ready_go() == true {
@@ -9341,6 +8877,16 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                     }
 
                     if CRAZY_STATE[ENTRY_ID_2].dead == false {
+                        if FINDER
+                            && (ENTRY_ID_2 == FINDER_MASTER_ENTRY
+                                || ENTRY_ID_2 == FINDER_CRAZY_ENTRY)
+                        {
+                            hold_finder_host(
+                                fighter.lua_state_agent,
+                                module_accessor,
+                                BOSS_ID_2[boss_helpers::entry_id(module_accessor)],
+                            );
+                        }
                         // SET POS AND STOPS OUT OF BOUNDS
                         if !(FINDER
                             && (ENTRY_ID_2 == FINDER_MASTER_ENTRY
@@ -9367,369 +8913,13 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                     }
                                 }
                             }
-                            let x = PostureModule::pos_x(boss_boma);
-                            let y = PostureModule::pos_y(boss_boma);
-                            let z = PostureModule::pos_z(boss_boma);
-                            let boss_pos = Vector3f {
-                                x: x,
-                                y: y + 20.0,
-                                z: z,
-                            };
-                            if !CRAZY_STATE[ENTRY_ID_2].controllable
-                                || boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2)
-                                    == true
-                            {
-                                if PostureModule::pos_y(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0) + 160.0
-                                {
-                                    let boss_y_pos_2 = Vector3f {
-                                        x: x,
-                                        y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                {
-                                    let boss_x_pos_1 = Vector3f {
-                                        x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0) + 100.0
-                                {
-                                    let boss_x_pos_2 = Vector3f {
-                                        x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                } else if PostureModule::pos_y(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                {
-                                    let boss_y_pos_1 = Vector3f {
-                                        x: x,
-                                        y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: x,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                } else {
-                                    PostureModule::set_pos(module_accessor, &boss_pos);
-                                }
-                            } else {
-                                if PostureModule::pos_y(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0) + 160.0
-                                {
-                                    let boss_y_pos_2 = Vector3f {
-                                        x: x,
-                                        y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                {
-                                    let boss_x_pos_1 = Vector3f {
-                                        x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0) + 100.0
-                                {
-                                    let boss_x_pos_2 = Vector3f {
-                                        x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                } else if PostureModule::pos_y(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                {
-                                    let boss_y_pos_1 = Vector3f {
-                                        x: x,
-                                        y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: x,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                } else {
-                                    PostureModule::set_pos(module_accessor, &boss_pos);
-                                }
-                            }
+                            boss_helpers::keep_boss_in_dead_range(
+                                dead_range(fighter.lua_state_agent),
+                                module_accessor,
+                                boss_boma,
+                                CRAZY_STATE[ENTRY_ID_2].controllable && !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2),
+                                20.0,
+                            );
                             let crazy_floor_clearance = if StatusModule::status_kind(boss_boma)
                                 == *ITEM_CRAZYHAND_STATUS_KIND_NOTAUTSU
                             {
@@ -9794,141 +8984,15 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                     if ENTRY_ID_2 == FINDER_CRAZY_ENTRY {
                         update_finder_runtime(fighter.lua_state_agent);
                     }
-                    log_hand_team_status();
+                    log_hand_team_status(ENTRY_ID_2);
 
                     if !(FINDER
                         && (ENTRY_ID_2 == FINDER_MASTER_ENTRY || ENTRY_ID_2 == FINDER_CRAZY_ENTRY))
                     {
-                        if BARK[ENTRY_ID_2]
-                            && !CRAZY_STATE[ENTRY_ID_2].dead
-                            && MASTER_EXISTS[ENTRY_ID]
-                            && MotionModule::motion_kind(boss_boma_2) != smash::hash40("bark")
-                            && CRAZY_USABLE[ENTRY_ID_2]
-                        {
-                            MotionModule::set_rate(boss_boma_2, 1.0);
-                            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma_2,
-                                1.0,
-                            );
-                            CRAZY_STATE[ENTRY_ID_2].controllable = false;
-                            StatusModule::change_status_request_from_script(
-                                boss_boma_2,
-                                *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
-                                true,
-                            );
-                            MotionModule::change_motion(
-                                boss_boma_2,
-                                Hash40::new("bark"),
-                                0.0,
-                                1.0,
-                                false,
-                                0.0,
-                                false,
-                                false,
-                            );
-                        }
 
-                        if MotionModule::motion_kind(boss_boma_2) == hash40("bark") {
-                            if !sync_hand_team_bark_partner(boss_boma_2) {
-                                MotionModule::set_rate(boss_boma_2, 1.0);
-                                smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                    boss_boma_2,
-                                    1.0,
-                                );
-                            }
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma_2) == 1.0 {
-                                // right
-                                let master_pos = Vector3f {
-                                    x: MASTER_X_POS[ENTRY_ID] + 30.0,
-                                    y: MASTER_Y_POS[ENTRY_ID],
-                                    z: MASTER_Z_POS[ENTRY_ID],
-                                };
-                                PostureModule::set_pos(boss_boma_2, &master_pos);
-                            }
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma_2) == -1.0 {
-                                // left
-                                let master_pos = Vector3f {
-                                    x: MASTER_X_POS[ENTRY_ID] - 30.0,
-                                    y: MASTER_Y_POS[ENTRY_ID],
-                                    z: MASTER_Z_POS[ENTRY_ID],
-                                };
-                                PostureModule::set_pos(boss_boma_2, &master_pos);
-                            }
-                        }
 
-                        if SCRATCH_BLOW[ENTRY_ID_2]
-                            && !CRAZY_STATE[ENTRY_ID_2].dead
-                            && MASTER_EXISTS[ENTRY_ID]
-                            && MotionModule::motion_kind(boss_boma_2) != smash::hash40("bark")
-                            && CRAZY_USABLE[ENTRY_ID_2]
-                        {
-                            CRAZY_STATE[ENTRY_ID_2].controllable = false;
-                            MotionModule::set_rate(boss_boma_2, 1.2);
-                            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma_2,
-                                1.2,
-                            );
-                            StatusModule::change_status_request_from_script(
-                                boss_boma_2,
-                                *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW_START,
-                                true,
-                            );
-                        }
 
-                        if MotionModule::motion_kind(boss_boma_2)
-                            == smash::hash40("electroshock_start")
-                            || MotionModule::motion_kind(boss_boma_2)
-                                == smash::hash40("electroshock")
-                            || MotionModule::motion_kind(boss_boma_2)
-                                == smash::hash40("electroshock_end")
-                        {
-                            MotionModule::set_rate(boss_boma_2, 1.0);
-                            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma_2,
-                                1.0,
-                            );
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma_2) == 1.0 {
-                                // right
-                                let master_pos = Vector3f {
-                                    x: MASTER_X_POS[ENTRY_ID] + 100.0,
-                                    y: MASTER_Y_POS[ENTRY_ID],
-                                    z: MASTER_Z_POS[ENTRY_ID],
-                                };
-                                PostureModule::set_pos(boss_boma_2, &master_pos);
-                            }
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma_2) == -1.0 {
-                                // left
-                                let master_pos = Vector3f {
-                                    x: MASTER_X_POS[ENTRY_ID] - 100.0,
-                                    y: MASTER_Y_POS[ENTRY_ID],
-                                    z: MASTER_Z_POS[ENTRY_ID],
-                                };
-                                PostureModule::set_pos(boss_boma_2, &master_pos);
-                            }
-                        }
 
-                        if StatusModule::status_kind(boss_boma_2)
-                            == *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW_START
-                        {
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma_2) == 1.0 {
-                                // right
-                                let master_pos = Vector3f {
-                                    x: MASTER_X_POS[ENTRY_ID] - 200.0,
-                                    y: MASTER_Y_POS[ENTRY_ID],
-                                    z: MASTER_Z_POS[ENTRY_ID],
-                                };
-                                PostureModule::set_pos(boss_boma_2, &master_pos);
-                            }
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma_2) == -1.0 {
-                                // left
-                                let master_pos = Vector3f {
-                                    x: MASTER_X_POS[ENTRY_ID] + 200.0,
-                                    y: MASTER_Y_POS[ENTRY_ID],
-                                    z: MASTER_Z_POS[ENTRY_ID],
-                                };
-                                PostureModule::set_pos(boss_boma_2, &master_pos);
-                            }
-                        }
 
                         if MotionModule::is_end(boss_boma_2)
                             && MotionModule::motion_kind(boss_boma_2) == hash40("teleport_end")
@@ -9972,183 +9036,7 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             }
                         }
 
-                        let crazy_bark_motion =
-                            MotionModule::motion_kind(boss_boma_2) == hash40("bark");
-                        let paired_bark_active = crazy_bark_motion
-                            && HAND_TEAM_ACTION == HAND_TEAM_ACTION_BARK
-                            && hand_team_authority_active_for_boma(boss_boma_2);
-                        if crazy_bark_motion
-                            && !CRAZY_STATE[ENTRY_ID_2].dead
-                            && bark_partner_should_finish(
-                                paired_bark_active,
-                                BARK[ENTRY_ID_2],
-                                MotionModule::frame(boss_boma_2),
-                                MotionModule::end_frame(boss_boma_2),
-                            )
-                        {
-                            MotionModule::set_rate(boss_boma_2, 1.0);
-                            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma_2,
-                                1.0,
-                            );
-                            if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2)
-                                == true
-                            {
-                                BARK[ENTRY_ID_2] = false;
-                                MotionModule::change_motion(
-                                    boss_boma_2,
-                                    Hash40::new("wait"),
-                                    0.0,
-                                    1.0,
-                                    false,
-                                    0.0,
-                                    false,
-                                    false,
-                                );
-                                StatusModule::change_status_request_from_script(
-                                    boss_boma_2,
-                                    *ITEM_CRAZYHAND_STATUS_KIND_WAIT_CHASE,
-                                    true,
-                                );
-                            } else {
-                                BARK[ENTRY_ID_2] = false;
-                                CRAZY_STATE[ENTRY_ID_2].controllable = true;
-                                StatusModule::change_status_request_from_script(
-                                    boss_boma_2,
-                                    *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
-                                    true,
-                                );
-                                MotionModule::change_motion(
-                                    boss_boma_2,
-                                    Hash40::new("wait"),
-                                    0.0,
-                                    1.0,
-                                    false,
-                                    0.0,
-                                    false,
-                                    false,
-                                );
-                            }
-                        }
 
-                        if sv_information::is_ready_go() == true {
-                            if SHOCK[ENTRY_ID_2]
-                                && !CRAZY_STATE[ENTRY_ID_2].dead
-                                && MASTER_EXISTS[ENTRY_ID]
-                                && MotionModule::motion_kind(boss_boma_2)
-                                    != smash::hash40("electroshock_start")
-                                && MotionModule::motion_kind(boss_boma_2)
-                                    != smash::hash40("electroshock")
-                                && MotionModule::motion_kind(boss_boma_2)
-                                    != smash::hash40("electroshock_end")
-                                && CRAZY_USABLE[ENTRY_ID_2]
-                            {
-                                MotionModule::set_rate(boss_boma_2, 1.0);
-                                smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                    boss_boma_2,
-                                    1.0,
-                                );
-                                CRAZY_STATE[ENTRY_ID_2].controllable = false;
-                                let z = PostureModule::pos_z(boss_boma_2);
-                                let module_pos = Vector3f {
-                                    x: 50.0,
-                                    y: 25.0,
-                                    z: z,
-                                };
-                                PostureModule::set_pos(boss_boma_2, &module_pos);
-                                StatusModule::change_status_request_from_script(
-                                    boss_boma_2,
-                                    *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
-                                    true,
-                                );
-                                MotionModule::change_motion(
-                                    boss_boma_2,
-                                    Hash40::new("electroshock_start"),
-                                    0.0,
-                                    1.0,
-                                    false,
-                                    0.0,
-                                    false,
-                                    false,
-                                );
-                            }
-
-                            if MotionModule::is_end(boss_boma_2)
-                                && MotionModule::motion_kind(boss_boma_2)
-                                    == hash40("electroshock_start")
-                            {
-                                MotionModule::change_motion(
-                                    boss_boma_2,
-                                    Hash40::new("electroshock"),
-                                    0.0,
-                                    1.0,
-                                    false,
-                                    0.0,
-                                    false,
-                                    false,
-                                );
-                            }
-
-                            if MotionModule::is_end(boss_boma_2)
-                                && MotionModule::motion_kind(boss_boma_2) == hash40("electroshock")
-                            {
-                                MotionModule::change_motion(
-                                    boss_boma_2,
-                                    Hash40::new("electroshock_end"),
-                                    0.0,
-                                    1.0,
-                                    false,
-                                    0.0,
-                                    false,
-                                    false,
-                                );
-                            }
-
-                            if MotionModule::is_end(boss_boma_2)
-                                && MotionModule::motion_kind(boss_boma_2)
-                                    == hash40("electroshock_end")
-                                && !CRAZY_STATE[ENTRY_ID_2].dead
-                            {
-                                if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2)
-                                    == false
-                                {
-                                    CRAZY_STATE[ENTRY_ID_2].controllable = true;
-                                    SHOCK[ENTRY_ID_2] = false;
-                                    StatusModule::change_status_request_from_script(
-                                        boss_boma_2,
-                                        *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
-                                        true,
-                                    );
-                                    MotionModule::change_motion(
-                                        boss_boma_2,
-                                        Hash40::new("wait"),
-                                        0.0,
-                                        1.0,
-                                        false,
-                                        0.0,
-                                        false,
-                                        false,
-                                    );
-                                } else {
-                                    SHOCK[ENTRY_ID_2] = false;
-                                    MotionModule::change_motion(
-                                        boss_boma_2,
-                                        Hash40::new("wait"),
-                                        0.0,
-                                        1.0,
-                                        false,
-                                        0.0,
-                                        false,
-                                        false,
-                                    );
-                                    StatusModule::change_status_request_from_script(
-                                        boss_boma_2,
-                                        *ITEM_CRAZYHAND_STATUS_KIND_WAIT_CHASE,
-                                        true,
-                                    );
-                                }
-                            }
-                        }
 
                         // FIXES SPAWN
 
@@ -11744,24 +10632,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                     1.0,
                                 );
                             }
-                            if StatusModule::status_kind(boss_boma_2)
-                                == *ITEM_CRAZYHAND_STATUS_KIND_WFINGER_BEAM_START
-                            {
-                                if MotionModule::frame(boss_boma_2)
-                                    >= MotionModule::end_frame(boss_boma_2) - 10.0
-                                {
-                                    LASER[ENTRY_ID_2] = false;
-                                }
-                            }
-                            if StatusModule::status_kind(boss_boma_2)
-                                == *ITEM_CRAZYHAND_STATUS_KIND_SCRATCH_BLOW
-                            {
-                                if MotionModule::frame(boss_boma_2)
-                                    >= MotionModule::end_frame(boss_boma_2) - 10.0
-                                {
-                                    SCRATCH_BLOW[ENTRY_ID_2] = false;
-                                }
-                            }
                             if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2)
                                 == false
                             {
@@ -11805,16 +10675,20 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                 if StatusModule::status_kind(boss_boma_2)
                                     == *ITEM_CRAZYHAND_STATUS_KIND_COMPOUND_ATTACK_WAIT
                                 {
+                                    // The game moves the hand into place for the team move here.
                                     CRAZY_STATE[ENTRY_ID_2].controllable = !(FINDER
                                         && (ENTRY_ID_2 == FINDER_MASTER_ENTRY
-                                            || ENTRY_ID_2 == FINDER_CRAZY_ENTRY));
+                                            || ENTRY_ID_2 == FINDER_CRAZY_ENTRY))
+                                        && !hand_team_authority_active_for_boma(boss_boma_2);
                                 }
                                 if StatusModule::status_kind(boss_boma_2)
                                     == *ITEM_CRAZYHAND_STATUS_KIND_WAIT_TIME
                                 {
                                     CRAZY_STATE[ENTRY_ID_2].controllable = true;
                                 }
-                                if MotionModule::motion_kind(boss_boma_2) == smash::hash40("wait") {
+                                if MotionModule::motion_kind(boss_boma_2) == smash::hash40("wait")
+                                    && !hand_team_authority_active_for_boma(boss_boma_2)
+                                {
                                     CRAZY_STATE[ENTRY_ID_2].controllable = true;
                                 }
                                 if StatusModule::status_kind(boss_boma_2)
@@ -12332,76 +11206,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                         }
-                        if MotionModule::motion_kind(boss_boma_2) == smash::hash40("taggoopaa") {
-                            MotionModule::set_rate(boss_boma_2, 1.3);
-                            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma_2,
-                                1.3,
-                            );
-                            let x = PostureModule::pos_x(boss_boma_2);
-                            CRAZY_STATE[ENTRY_ID_2].controllable = false;
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma_2) == 1.0 {
-                                // right
-                                if MotionModule::frame(boss_boma_2) >= 120.0 {
-                                    if MotionModule::frame(boss_boma_2) <= 140.0 {
-                                        let pos = Vector3f {
-                                            x: -0.5,
-                                            y: 0.0,
-                                            z: 0.0,
-                                        };
-                                        PostureModule::add_pos(boss_boma_2, &pos);
-                                    }
-                                }
-                                if MotionModule::frame(boss_boma_2) >= 130.0 {
-                                    if MotionModule::frame(boss_boma_2) <= 140.0 {
-                                        if x < MASTER_X_POS[ENTRY_ID] - 25.0 {
-                                            let pos = Vector3f {
-                                                x: 14.75,
-                                                y: 0.0,
-                                                z: 0.0,
-                                            };
-                                            PostureModule::add_pos(boss_boma_2, &pos);
-                                        }
-                                    }
-                                }
-                            }
-                            if smash::app::lua_bind::PostureModule::lr(boss_boma_2) == -1.0 {
-                                // left
-                                if MotionModule::frame(boss_boma_2) >= 120.0 {
-                                    if MotionModule::frame(boss_boma_2) <= 140.0 {
-                                        let pos = Vector3f {
-                                            x: 0.5,
-                                            y: 0.0,
-                                            z: 0.0,
-                                        };
-                                        PostureModule::add_pos(boss_boma_2, &pos);
-                                    }
-                                }
-                                if MotionModule::frame(boss_boma_2) >= 130.0 {
-                                    if MotionModule::frame(boss_boma_2) <= 140.0 {
-                                        if x > MASTER_X_POS[ENTRY_ID] + 25.0 {
-                                            let pos = Vector3f {
-                                                x: -14.75,
-                                                y: 0.0,
-                                                z: 0.0,
-                                            };
-                                            PostureModule::add_pos(boss_boma_2, &pos);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if MotionModule::is_end(boss_boma_2)
-                            && MotionModule::motion_kind(boss_boma_2) == hash40("taggoopaa")
-                            && !CRAZY_STATE[ENTRY_ID_2].dead
-                        {
-                            PUNCH[ENTRY_ID_2] = false;
-                            StatusModule::change_status_request_from_script(
-                                boss_boma_2,
-                                *ITEM_CRAZYHAND_STATUS_KIND_WAIT_TELEPORT,
-                                true,
-                            );
-                        }
                         // Final Smash: Crazy Hand calls a Master Hand teammate in for a Finder;
                         // alone, it drops Bombs, a Gravity Ball and a Finger Laser.
                         let lua = fighter.lua_state_agent;
@@ -12603,21 +11407,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                                 SCRATCH_BLOW[ENTRY_ID_2] = false;
                                                 CONTROLLER_X_CRAZY[ENTRY_ID_2] = 0.0;
                                                 CONTROLLER_Y_CRAZY[ENTRY_ID_2] = 0.0;
-                                                StatusModule::change_status_request_from_script(
-                                                    boss_boma_2,
-                                                    *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT,
-                                                    true,
-                                                );
-                                                MotionModule::change_motion(
-                                                    boss_boma_2,
-                                                    Hash40::new("taggoopaa"),
-                                                    0.0,
-                                                    1.0,
-                                                    false,
-                                                    0.0,
-                                                    false,
-                                                    false,
-                                                );
                                             }
                                         }
                                     }
@@ -12860,11 +11649,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                                                 SCRATCH_BLOW[ENTRY_ID_2] = false;
                                                 CONTROLLER_X_CRAZY[ENTRY_ID_2] = 0.0;
                                                 CONTROLLER_Y_CRAZY[ENTRY_ID_2] = 0.0;
-                                                StatusModule::change_status_request_from_script(
-                                                    boss_boma_2,
-                                                    *ITEM_CRAZYHAND_STATUS_KIND_WFINGER_BEAM_START,
-                                                    true,
-                                                );
                                             }
                                         }
                                     }
@@ -12915,7 +11699,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                             }
                         }
                     }
-                    maybe_finish_hand_team_authority("native_pair_complete");
                 }
             }
         }
@@ -12928,6 +11711,7 @@ pub fn install() {
     });
 }
 
+
 pub unsafe fn master_frame(fighter: &mut L2CFighterCommon) {
     if crate::should_quarantine_boss_frame(fighter.module_accessor) {
         return;
@@ -12935,6 +11719,7 @@ pub unsafe fn master_frame(fighter: &mut L2CFighterCommon) {
     once_per_fighter_frame(fighter);
     if ENTRY_ID == boss_helpers::entry_id(fighter.module_accessor) {
         sync_hand_team_authority_from_flags(current_master_boma(), ENTRY_ID);
+        drive_hand_team_native_pair(ENTRY_ID);
     }
 }
 
@@ -12944,6 +11729,7 @@ pub unsafe fn crazy_frame(fighter: &mut L2CFighterCommon) {
     }
     once_per_fighter_frame_2(fighter);
     if ENTRY_ID_2 == boss_helpers::entry_id(fighter.module_accessor) {
+        // Each pair is driven once per frame, from its Master Hand's frame.
         sync_hand_team_authority_from_flags(current_crazy_boma(), ENTRY_ID_2);
     }
 }
@@ -12951,8 +11737,7 @@ pub unsafe fn crazy_frame(fighter: &mut L2CFighterCommon) {
 #[cfg(test)]
 mod tests {
     use super::{
-        bark_partner_frame_correction, bark_partner_should_finish, crazy_kumo_should_clear_attack,
-        crazy_kumo_y_for_motion_frame, hand_player_control_flag, master_chakram_positions,
+        crazy_kumo_should_clear_attack, crazy_kumo_y_for_motion_frame, hand_player_control_flag, master_chakram_positions,
         supports_master_item_hooks, take_master_bullet_followup, CRAZY_FLOAT_FLOOR_CLEARANCE,
         CRAZY_KUMO_ASCENT, CRAZY_NOTAUTSU_GROUND_CLEARANCE, HAND_ITEM_BUILD_ID,
     };
@@ -12976,6 +11761,35 @@ mod tests {
     }
 
     #[test]
+    fn two_pairs_keep_their_own_team_moves() {
+        let team = |crazy_entry| {
+            Some(super::HandTeam {
+                action: super::HAND_TEAM_ACTION_PUNCH,
+                initiator_entry: crazy_entry,
+                crazy_entry,
+                master_id: 1,
+                crazy_id: 2,
+                master_player_was_set: false,
+                crazy_player_was_set: false,
+                last_status_signature: 0,
+                phase: 0,
+                phase_frames: 0,
+                both_waiting_frames: 0,
+                partner_agent: 0,
+                partner_original: None,
+            })
+        };
+        let mut teams = [None; 8];
+        teams[0] = team(3);
+        teams[2] = team(1);
+        let found = [0, 1, 2, 3, 4].map(|entry| super::hand_team_of(&teams, entry));
+        assert_eq!(found, [Some(0), Some(2), Some(2), Some(0), None]);
+        teams[0] = None;
+        assert_eq!(super::hand_team_of(&teams, 3), None);
+        assert_eq!(super::hand_team_of(&teams, 1), Some(2));
+    }
+
+    #[test]
     fn team_completion_clears_both_commands_without_touching_other_hands() {
         for master in 0..8 {
             for crazy in 0..8 {
@@ -12992,7 +11806,6 @@ mod tests {
                     for entry in 0..8 {
                         assert_eq!(flags[entry], entry != master && entry != crazy);
                     }
-                    assert!(bark_partner_should_finish(true, flags[crazy], 42.0, 120.0));
 
                     // Later callbacks must not resurrect the completed shock/bark command.
                     let completed = flags;
@@ -13182,21 +11995,44 @@ mod tests {
     }
 
     #[test]
-    fn paired_bark_rewinds_crazy_to_master_after_impact_pause() {
-        let correction = bark_partner_frame_correction(42.0, 48.0, 120.0);
-
-        assert_near(correction.expect("Crazy should be corrected"), 42.0);
+    fn finder_shrink_is_told_apart_from_the_full_stage() {
+        let range = |x, y, z, w| smash::phx::Vector4f { x, y, z, w };
+        let full = range(-240.0, 240.0, 192.0, -140.0);
+        let small = range(-150.0, 150.0, 125.0, -73.0);
+        assert!(!super::same_range_size(full, small));
+        assert!(super::same_range_size(small, range(-50.0, 250.0, 145.0, -53.0))); // scrolled
     }
 
     #[test]
-    fn paired_bark_does_not_finish_while_master_is_still_attacking() {
-        assert!(!bark_partner_should_finish(true, true, 119.0, 120.0));
-        assert!(bark_partner_should_finish(true, false, 42.0, 120.0));
+    fn team_frame_gap_takes_the_short_way_round_a_loop() {
+        assert_eq!(super::hand_team_frame_gap(12.0, 10.0, 60.0), 2.0);
+        assert_eq!(super::hand_team_frame_gap(10.0, 12.0, 60.0), -2.0);
+        // Crazy Hand's loop wrapped to frame 1 while Master Hand is at 59: Master is 2 behind.
+        assert_eq!(super::hand_team_frame_gap(59.0, 1.0, 60.0), -2.0);
+        assert_eq!(super::hand_team_frame_gap(1.0, 59.0, 60.0), 2.0);
     }
 
     #[test]
-    fn standalone_bark_keeps_its_native_completion_rule() {
-        assert!(!bark_partner_should_finish(false, true, 109.0, 120.0));
-        assert!(bark_partner_should_finish(false, true, 110.0, 120.0));
+    fn team_move_starts_through_crazy_compound_wait_and_ends_when_both_leave() {
+        use super::{hand_team_step, HandTeamStep::*, HAND_TEAM_PHASE_PAIR as P, HAND_TEAM_PHASE_RUNNING as R, HAND_TEAM_PHASE_WAIT as W};
+        // Arguments: phase, frames, crazy_waiting, master_waiting, master_in, crazy_in.
+        assert_eq!(hand_team_step(W, 1, false, false, false, false), (W, RequestCrazyWait));
+        // Master Hand is never asked before Crazy Hand waits.
+        assert_eq!(hand_team_step(W, 2, false, false, true, false), (W, RequestCrazyWait));
+        assert_eq!(hand_team_step(W, 3, true, false, false, false), (P, Hold));
+        assert_eq!(hand_team_step(W, 31, false, false, false, false), (0, Release("crazy_rejected")));
+        // Master Hand's own answer gets a frame; a player-held Master Hand is then sent to its wait.
+        assert_eq!(hand_team_step(P, 1, true, false, false, false), (P, Hold));
+        assert_eq!(hand_team_step(P, 2, true, false, false, false), (P, RequestMasterWait));
+        // Once Master Hand waits (or already moves), only the game drives the pair.
+        assert_eq!(hand_team_step(P, 3, true, true, false, false), (P, Hold));
+        assert_eq!(hand_team_step(P, 400, true, false, true, false), (P, Hold));
+        assert_eq!(hand_team_step(P, 401, false, false, true, true), (R, Hold));
+        assert_eq!(hand_team_step(P, 5, false, true, false, false), (0, Release("crazy_left_wait")));
+        assert_eq!(hand_team_step(P, 721, true, true, false, false), (0, Release("pair_timeout")));
+        // One hand finishing a frame early keeps the pair until the other is out.
+        assert_eq!(hand_team_step(R, 200, false, false, false, true), (R, Hold));
+        assert_eq!(hand_team_step(R, 201, false, false, false, false), (0, Release("native_pair_complete")));
+        assert_eq!(hand_team_step(R, 2401, false, false, true, true), (0, Release("run_timeout")));
     }
 }

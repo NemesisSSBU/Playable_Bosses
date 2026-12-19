@@ -7,6 +7,10 @@ extern "C" {
     pub(super) fn is_mob_smash() -> bool;
     #[link_name = "_ZN3app16kiiladarzmanager20entry_summon_fighterEi"]
     fn reserve(slot: i32);
+    #[link_name = "_ZN3app16kiiladarzmanager19is_activate_fighterEi"]
+    fn is_puppet_active(slot: i32) -> bool;
+    #[link_name = "_ZN3app16kiiladarzmanager18deactivate_fighterEi"]
+    fn deactivate(slot: i32);
     #[link_name = "_ZN3app16kiiladarzmanager25load_summon_fighter_lightEiNS_11FighterKindEii"]
     fn load_light(slot: i32, kind: i32, arg2: i32, arg3: i32);
     #[link_name = "_ZN3app16kiiladarzmanager24load_summon_fighter_darkEiNS_11FighterKindEii"]
@@ -23,25 +27,47 @@ extern "C" {
     );
 }
 
+/// Where Galeem and Dharkon get no puppet entries. All-Star and regular Smash have players in those
+/// slots, and the World of Light map crashes on entries without a controller as it starts.
+unsafe fn no_puppets() -> bool {
+    is_mob_smash()
+        || crate::roster_summon::regular()
+        || crate::boss_helpers::is_world_of_light_boss_preview_stage(
+            smash::app::stage::get_stage_id(),
+        )
+}
+
 // Both bosses prepare puppet fighters at birth, even without a summon input.
 // Skipping only the reservation would let the loaders use nonexistent entries.
+// Hook each of these only once: hooking a hook reads its random address as code, which crashes some launches.
 #[skyline::hook(replace = reserve)]
 unsafe fn reserve_puppet(slot: i32) {
-    if !is_mob_smash() && !crate::roster_summon::regular() {
+    if !no_puppets() {
         original!()(slot)
     }
 }
 
+// Slots 2-7 hold real players in these modes. A dying Dharkon (2-4) or Galeem (5-7) removes
+// every "puppet" this calls active, so only a summoned fighter may count as one: a player
+// would be gone with stocks unspent.
+#[skyline::hook(replace = is_puppet_active)]
+unsafe fn puppet_active(slot: i32) -> bool {
+    let player = (is_mob_smash() || crate::roster_summon::regular())
+        && crate::party::host(slot as usize)
+            .is_some_and(|b| !smash::app::lua_bind::WorkModule::is_flag(b, *smash::lib::lua_const::FIGHTER_INSTANCE_WORK_ID_FLAG_METAMON));
+    !player && original!()(slot)
+}
+
 #[skyline::hook(replace = load_light)]
 unsafe fn load_light_puppet(slot: i32, kind: i32, arg2: i32, arg3: i32) {
-    if !is_mob_smash() && !crate::roster_summon::regular() {
+    if !no_puppets() {
         original!()(slot, kind, arg2, arg3)
     }
 }
 
 #[skyline::hook(replace = load_dark)]
 unsafe fn load_dark_puppet(slot: i32, kind: i32, arg2: i32, arg3: i32) {
-    if !is_mob_smash() && !crate::roster_summon::regular() {
+    if !no_puppets() {
         original!()(slot, kind, arg2, arg3)
     }
 }
@@ -56,9 +82,7 @@ unsafe fn configure_puppet(
     c: f32,
     param: Hash40,
 ) {
-    if PASS.load(std::sync::atomic::Ordering::Acquire)
-        || (!is_mob_smash() && !crate::roster_summon::regular())
-    {
+    if PASS.load(std::sync::atomic::Ordering::Acquire) || !no_puppets() {
         original!()(item, slot, arg2, a, b, c, param)
     }
 }
@@ -66,6 +90,14 @@ unsafe fn configure_puppet(
 static PASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Give a roster puppet the native puppet lifetime parameters (13.0.5 Galeem values).
+/// Removes a summoned fighter's entry, as its own blast does when it ends. The game's call
+/// reads the entry without checking it is there.
+pub(crate) unsafe fn remove_puppet(slot: usize) {
+    if slot < 8 && is_puppet_active(slot as i32) {
+        deactivate(slot as i32);
+    }
+}
+
 pub(crate) unsafe fn configure_roster_puppet(boss: *mut BattleObjectModuleAccessor, entry: i32) {
     PASS.store(true, std::sync::atomic::Ordering::Release);
     configure(boss, entry, 480, 1.0, 1.5, 1.0, Hash40::new_raw(0x1b9c71ad7e));
@@ -148,6 +180,7 @@ pub(super) fn install() {
     unsafe { install_dark_retire_guard() };
     skyline::install_hooks!(
         reserve_puppet,
+        puppet_active,
         load_light_puppet,
         load_dark_puppet,
         configure_puppet

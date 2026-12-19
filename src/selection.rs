@@ -49,6 +49,12 @@ static mut CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY: [OpaqueSelectionCacheOrigin; MAX
 static mut LAST_STARTED_BOSS_UI_HASH_BY_ENTRY: [u64; MAX_FIGHTERS] = [0; MAX_FIGHTERS];
 static mut ROUND_CONTINUATION_BOSS_UI_HASH_BY_ENTRY: [u64; MAX_FIGHTERS] = [0; MAX_FIGHTERS];
 static mut PENDING_FIGHTER_LOAD_BOUNDARY: [bool; MAX_FIGHTERS] = [false; MAX_FIGHTERS];
+/// The entry's fighter ids when it was last seen, and how many Mario or boss fighters it
+/// has sent out this match. Reset when the match loads its fighters.
+static mut SQUAD_FIGHTER_IDS: [Option<[u64; 3]>; MAX_FIGHTERS] = [None; MAX_FIGHTERS];
+static mut SQUAD_HOSTS_SEEN: [usize; MAX_FIGHTERS] = [0; MAX_FIGHTERS];
+/// The raw ui hash `follow_squad_turn` found for each entry's current squad member.
+static mut SQUAD_TURN_RAW: [u64; MAX_FIGHTERS] = [0; MAX_FIGHTERS];
 static mut LAST_LOGGED_GLOBAL_CAPTURE_HASH: u64 = 0;
 static mut LAST_LOGGED_SELECTION_INFO_HASH: [u64; MAX_FIGHTERS] = [u64::MAX; MAX_FIGHTERS];
 static mut LAST_LOGGED_CSS_SELECTION_RAW: [u64; MAX_FIGHTERS] = [u64::MAX; MAX_FIGHTERS];
@@ -281,6 +287,20 @@ const SELECTION_UPDATE_SELECTED_FIGHTER_13_0_1: usize = 0x3310760;
 const SELECTION_UPDATE_CSS_13_0_1_PLUS: usize = 0x1A12460;
 const FIGHTER_SELECTION_TABLE_13_0_5: usize = 0x5308798;
 const FIGHTER_SELECTION_ROW_STRIDE: usize = 0x1C8;
+/// Squad Strike keeps each team's fighters in fight order here, one selection row per
+/// fighter (resolved ui hash at +0x18), teams 0x1428 apart. Found on 13.0.5 by locating
+/// a squad's picks in memory; only the two Squad Strike teams (entries 0 and 1) are read.
+const SQUAD_ORDER_TABLE_13_0_5: usize = 0x530A9F0;
+const SQUAD_TEAM_STRIDE: usize = 0x1428;
+const SQUAD_MAX_FIGHTERS: usize = 5;
+const SQUAD_TEAMS: usize = 2;
+// 13.0.5: the damage HUD's two per-entry updates, each about to read the fighter it was
+// asked to show next (+0x110: raw ui hash, then colour; +0xd8: entry). A squad member
+// that is a boss is asked for by its hidden host's kind, as Mario.
+const HUD_CHARA_REQUESTS: [(usize, [u32; 3]); 2] = [
+    (0x1419744, [0xa9037bfd, 0x9100c3fd, 0xf9408808]),
+    (0x1419ac0, [0xa90c7bfd, 0x910303fd, 0xf9408808]),
+];
 const FIGHTER_SELECTION_LOOP_PREFIX: [u32; 5] =
     [0x2A1F03F5, 0x321D03F7, 0x90017FD8, 0x911E6318, 0xB9400B08];
 const FIGHTER_SELECTION_LOOP_TAIL: [u32; 3] = [0x91072318, 0xF10006F7, 0x54FFFCE1];
@@ -1224,6 +1244,9 @@ unsafe fn capture_fighter_load(ctx: &skyline::hooks::InlineCtx) {
         ROUND_CONTINUATION_BOSS_UI_HASH_BY_ENTRY[entry] = 0;
     }
     PENDING_FIGHTER_LOAD_BOUNDARY[entry] = enabled && raw_hash & HASH40_MASK != 0;
+    SQUAD_FIGHTER_IDS[entry] = None;
+    SQUAD_HOSTS_SEEN[entry] = 0;
+    SQUAD_TURN_RAW[entry] = 0;
     crate::boss_log!(
         "[PB][FighterLoadSelection] entry={} raw=0x{:x} boss=0x{:010x} applied={} enabled={} slot_kind={} source=selection_row",
         entry,
@@ -2391,6 +2414,139 @@ static mut SELECTOR_AUTHORITY_LOGGED: [Option<u32>; MAX_FIGHTERS] = [None; MAX_F
 /// One bounded, READ-ONLY snapshot of every candidate feeding the battle
 /// selector for each host. Reserve fighters can replace an object in the same
 /// entry without a match reset, so each replacement needs its own snapshot.
+/// Squad Strike sends each team's fighters out one at a time, but the fighter loader only
+/// reports the first, so a boss picked second or later came out as plain Mario. Only Mario
+/// hosts and boss agents reach this, so the n-th one an entry sends out is the n-th Mario
+/// or boss in the squad's fight order; other fighters in between are skipped.
+pub unsafe fn follow_squad_turn(module_accessor: *mut BattleObjectModuleAccessor) {
+    if module_accessor.is_null()
+        || selection_hook_offsets(*TITLE_VERSION).and_then(|offsets| offsets.fighter_selection_loop).is_none()
+    {
+        return;
+    }
+    let entry = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    if !(0..SQUAD_TEAMS as i32).contains(&entry) {
+        return;
+    }
+    let idx = entry as usize;
+    let manager = crate::boss_helpers::fighter_manager();
+    if manager.is_null() {
+        return;
+    }
+    let fighter_entry = FighterManager::get_fighter_entry(manager, smash::app::FighterEntryID(entry))
+        as *mut smash::app::FighterEntry;
+    if fighter_entry.is_null() {
+        return;
+    }
+    let current = FighterEntry::current_fighter_id(fighter_entry);
+    if current != (*module_accessor).battle_object_id as u64 {
+        return;
+    }
+    // Pokemon Trainer and the Ice Climbers own several fighters at once; only a fighter
+    // outside the last set is a new squad member.
+    if SQUAD_FIGHTER_IDS[idx].is_some_and(|ids| ids.contains(&current)) {
+        return;
+    }
+    let mut ids = [u64::MAX; 3];
+    for (slot, id) in ids.iter_mut().enumerate().take(FighterEntry::fighter_num(fighter_entry) as usize) {
+        *id = FighterEntry::get_fighter_id(fighter_entry, slot as i32, false);
+    }
+    SQUAD_FIGHTER_IDS[idx] = Some(ids);
+    SQUAD_TURN_RAW[idx] = 0;
+    let seen = SQUAD_HOSTS_SEEN[idx];
+    SQUAD_HOSTS_SEEN[idx] += 1;
+
+    let (loaded, fight_order) = squad_order(idx);
+    let Some(raw_hash) = squad_host_identity(loaded, fight_order, seen) else {
+        return;
+    };
+    SQUAD_TURN_RAW[idx] = raw_hash;
+    if capture_fighter_load_selection(
+        idx,
+        raw_hash,
+        &mut *std::ptr::addr_of_mut!(CACHED_BOSS_UI_HASH_BY_ENTRY),
+        &mut *std::ptr::addr_of_mut!(CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY),
+    ) {
+        WOL_PREVIEW_UI_HASH_BY_ENTRY[idx] = CACHED_BOSS_UI_HASH_BY_ENTRY[idx];
+        LAST_STARTED_BOSS_UI_HASH_BY_ENTRY[idx] = 0;
+        ROUND_CONTINUATION_BOSS_UI_HASH_BY_ENTRY[idx] = 0;
+    }
+    crate::boss_log!(
+        "[PB][SquadTurn] entry={} host={} object=0x{:x} raw=0x{:x} boss=0x{:010x}",
+        idx,
+        seen,
+        current,
+        raw_hash,
+        CACHED_BOSS_UI_HASH_BY_ENTRY[idx]
+    );
+}
+
+/// Show a boss squad member's own face and name on the damage HUD instead of Mario's.
+unsafe extern "C" fn squad_hud_chara(ctx: &skyline::hooks::InlineCtx) {
+    let hud = ctx.registers[0].x() as usize;
+    let request = (hud + 0x110) as *mut u64;
+    let entry = std::ptr::read((hud + 0xd8) as *const i32);
+    if std::ptr::read(request) & HASH40_MASK != UI_CHARA_MARIO_HASH
+        || !(0..SQUAD_TEAMS as i32).contains(&entry)
+    {
+        return;
+    }
+    let manager = crate::boss_helpers::fighter_manager();
+    if manager.is_null() {
+        return;
+    }
+    let fighter_entry =
+        FighterManager::get_fighter_entry(manager, smash::app::FighterEntryID(entry))
+            as *mut smash::app::FighterEntry;
+    if fighter_entry.is_null() {
+        return;
+    }
+    let idx = entry as usize;
+    let current = FighterEntry::current_fighter_id(fighter_entry);
+    let raw = if SQUAD_FIGHTER_IDS[idx].is_some_and(|ids| ids.contains(&current)) {
+        SQUAD_TURN_RAW[idx]
+    } else {
+        // The HUD asks before the member's first frame: it is the next Mario or boss to fight.
+        let (loaded, fight_order) = squad_order(idx);
+        squad_host_identity(loaded, fight_order, SQUAD_HOSTS_SEEN[idx]).unwrap_or(0)
+    };
+    if is_boss_css_hash(raw & HASH40_MASK) {
+        std::ptr::write(request, raw);
+        crate::boss_log!(
+            "[PB][SquadTurn] entry={} HUD shows 0x{:x} (colour {}), not Mario",
+            entry,
+            raw,
+            std::ptr::read((hud + 0x118) as *const u32)
+        );
+    }
+}
+
+/// A squad's first loaded fighter and its fight order, as raw ui hashes.
+unsafe fn squad_order(idx: usize) -> (u64, [u64; SQUAD_MAX_FIGHTERS]) {
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    let squad = text + SQUAD_ORDER_TABLE_13_0_5 + idx * SQUAD_TEAM_STRIDE;
+    let loaded = std::ptr::read(
+        (text + FIGHTER_SELECTION_TABLE_13_0_5 + idx * FIGHTER_SELECTION_ROW_STRIDE + 0x18)
+            as *const u64,
+    );
+    let fight_order = std::array::from_fn(|slot| {
+        std::ptr::read((squad + slot * FIGHTER_SELECTION_ROW_STRIDE + 0x18) as *const u64)
+    });
+    (loaded, fight_order)
+}
+
+/// The ui hash of the `seen`-th Mario or boss in a squad's fight order. The table only
+/// describes this match when its first fighter is the one the loader reported.
+fn squad_host_identity(loaded: u64, fight_order: [u64; SQUAD_MAX_FIGHTERS], seen: usize) -> Option<u64> {
+    if loaded & HASH40_MASK == 0 || fight_order[0] & HASH40_MASK != loaded & HASH40_MASK {
+        return None;
+    }
+    fight_order
+        .into_iter()
+        .filter(|raw| normalize_known_ui_hash_candidate(*raw).is_some())
+        .nth(seen)
+}
+
 pub unsafe fn log_selector_authority(module_accessor: *mut BattleObjectModuleAccessor) {
     if !crate::debug::enabled() || module_accessor.is_null() {
         return;
@@ -2625,6 +2781,14 @@ pub fn install() {
         };
         if fighter_selection_loop_matches(prefix, tail) {
             skyline::install_hook!(capture_fighter_load);
+            unsafe {
+                let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+                for (off, words) in HUD_CHARA_REQUESTS {
+                    if std::ptr::read((text + off - 8) as *const [u32; 3]) == words {
+                        skyline::hooks::A64InlineHook((text + off) as _, squad_hud_chara as _);
+                    }
+                }
+            }
             println!(
                 "[PB][SelectionInstall] fighter_selection_loop=0x{:x} enabled=true",
                 callsite
@@ -2660,6 +2824,35 @@ unsafe fn expected_css_hash_for_selector(expected_selector_id: i32) -> Option<u6
         Some(UI_CHARA_MEWTWO_MASTERHAND_HASH)
     } else {
         None
+    }
+}
+
+/// WOL Master Hand (true) or Master Hand (false), when that is the boss an entry loaded this
+/// match. The fighter loader reports every entry (empty ones as none) before any boss item spawns.
+pub unsafe fn entry_loaded_master_hand(entry: usize) -> Option<bool> {
+    if entry >= MAX_FIGHTERS
+        || CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY[entry] != OpaqueSelectionCacheOrigin::ConfirmedFighterLoad
+    {
+        return None;
+    }
+    match CACHED_BOSS_UI_HASH_BY_ENTRY[entry] {
+        UI_CHARA_MEWTWO_MASTERHAND_HASH => Some(true),
+        UI_CHARA_MASTERHAND_HASH => Some(false),
+        _ => None,
+    }
+}
+
+/// Galeem (true) or Dharkon (false), when that is the boss an entry loaded this match.
+pub unsafe fn entry_loaded_light_dark(entry: usize) -> Option<bool> {
+    if entry >= MAX_FIGHTERS
+        || CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY[entry] != OpaqueSelectionCacheOrigin::ConfirmedFighterLoad
+    {
+        return None;
+    }
+    match CACHED_BOSS_UI_HASH_BY_ENTRY[entry] {
+        UI_CHARA_KIILA_HASH => Some(true),
+        UI_CHARA_DARZ_HASH => Some(false),
+        _ => None,
     }
 }
 
@@ -3151,6 +3344,31 @@ mod persisted_selection_tests {
             ),
             Some(UI_CHARA_CRAZYHAND_HASH)
         );
+    }
+
+    #[test]
+    fn squad_turns_follow_the_mario_and_boss_fighters_in_fight_order() {
+        // Raw rows as seen on 13.0.5: tag bits above the hash40, Random as unused filler.
+        let mario = 0xc100_0100_0000_0000 | UI_CHARA_MARIO_HASH;
+        let dracula = 0xc100_5800_0000_0000 | UI_CHARA_DRACULA_HASH;
+        let wol = 0xc100_6100_0000_0000 | UI_CHARA_MEWTWO_MASTERHAND_HASH;
+        let ryu = 0xc100_3f0c_17aa_123c;
+        let random = 0xc1ff_ff0f_d5f7_fa78;
+
+        let order = [mario, dracula, wol, random, random];
+        assert_eq!(squad_host_identity(mario, order, 0), Some(mario));
+        assert_eq!(squad_host_identity(mario, order, 1), Some(dracula));
+        assert_eq!(squad_host_identity(mario, order, 2), Some(wol));
+        assert_eq!(squad_host_identity(mario, order, 3), None);
+
+        // A plain fighter in between never reaches the plugin, so it is skipped.
+        let order = [ryu, dracula, ryu, wol, random];
+        assert_eq!(squad_host_identity(ryu, order, 0), Some(dracula));
+        assert_eq!(squad_host_identity(ryu, order, 1), Some(wol));
+
+        // A table left over from another match is ignored.
+        assert_eq!(squad_host_identity(dracula, [mario, dracula, wol, random, random], 0), None);
+        assert_eq!(squad_host_identity(0, [0; 5], 0), None);
     }
 
     #[test]

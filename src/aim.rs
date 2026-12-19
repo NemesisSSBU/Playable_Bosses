@@ -80,6 +80,9 @@ unsafe fn boss_rule(kind: i32, st: i32) -> Option<(Ctl, f32, bool)> {
         (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, true),
         (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, true),
         (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, true),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_HOMING, Ctl::Slide, 2.5, false),
+        // Through the charge and shots only the fireballs follow the stick; the hand is free again for the punch.
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_ENERGY_SHOT_RUSH, Ctl::Fly, 2.0, false),
         (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_HIKOUKI, Ctl::Carry, 2.2, false),
         (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_HIKOUKI, Ctl::Carry, 2.0, false),
         (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_CRUSH_DOWN_LOOP, Ctl::Fly, 2.5, false),
@@ -103,6 +106,8 @@ unsafe fn shot_rule(kind: i32) -> Option<(f32, f32, bool)> {
         Some((4.0, 5.0, true))
     } else if kind == *ITEM_KIND_MARXCHASEEYE {
         Some((2.0, 6.0, false))
+    } else if kind == *ITEM_KIND_MASTERHANDENERGYSHOT {
+        Some((2.0, 5.0, false))
     } else {
         None
     }
@@ -121,11 +126,17 @@ unsafe fn in_flight(kind: i32, st: i32, taken: i32) -> bool {
     }
 }
 
+/// Where `ray` from `from` first meets the stage.
+pub(crate) unsafe fn ray_hit(host: *mut Boma, from: Vector2f, ray: Vector2f) -> Option<Vector2f> {
+    // The game's Vector2f fills 16 bytes: it reads and writes all of them, past a plain `Vector2f`.
+    let zero = Vector2f { x: 0., y: 0. };
+    let (from, ray, mut hit) = ([from, zero], [ray, zero], [zero; 2]);
+    GroundModule::ray_check_hit_pos(host, from.as_ptr(), ray.as_ptr(), hit.as_mut_ptr(), true).then_some(hit[0])
+}
+
 /// Height of the ground or platform under x, so a steered jump never lands off stage.
-unsafe fn floor_below(host: *mut Boma, x: f32, y: f32) -> Option<f32> {
-    let mut hit = Vector2f { x: 0., y: 0. };
-    let from = Vector2f { x, y: y.max(0.) + 60. };
-    GroundModule::ray_check_hit_pos(host, &from, &Vector2f { x: 0., y: -400. }, &mut hit, true).then_some(hit.y)
+pub(crate) unsafe fn floor_below(host: *mut Boma, x: f32, y: f32) -> Option<f32> {
+    ray_hit(host, Vector2f { x, y: y.max(0.) + 60. }, Vector2f { x: 0., y: -400. }).map(|hit| hit.y)
 }
 
 /// Left and right edge of the floor reachable sideways from x (within 300).
@@ -152,8 +163,7 @@ fn span(x: f32, has: impl Fn(f32) -> bool) -> (f32, f32) {
 /// Left, right, bottom, top a flying boss may use: the clamp Galeem, Dharkon
 /// and Marx already fly in, so a steered move goes no further than flight.
 fn stage_box(dr: Vector4f) -> (f32, f32, f32, f32) {
-    let (x, y) = ((dr.x.abs() - 100.0).max(0.0), dr.y.abs());
-    (-x, x, 160.0 - y, (y - 100.0).max(160.0 - y))
+    crate::boss_helpers::dead_range_clamp_box(dr.x, dr.y, dr.z, dr.w)
 }
 
 /// `v` limited to the box, or to `cur` where that is already outside it, so a
@@ -448,6 +458,6 @@ mod tests {
         // A tiny or missing range never makes a box that panics or inverts.
         let tiny = stage_box(Vector4f { x: 0.0, y: 0.0, z: 0.0, w: 0.0 });
         assert!(tiny.0 <= tiny.1 && tiny.2 <= tiny.3);
-        assert_eq!(in_box(tiny, 50.0, 50.0, (10.0, 10.0)), (10.0, 50.0));
+        assert_eq!(in_box(tiny, 50.0, 50.0, (10.0, 10.0)), (10.0, 10.0));
     }
 }

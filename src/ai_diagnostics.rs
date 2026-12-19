@@ -80,7 +80,7 @@ static mut FP_COMPARE_SUMMARIES: [FpCommandSummary; MAX_FIGHTERS] =
     [FpCommandSummary::empty(); MAX_FIGHTERS];
 
 #[inline(always)]
-unsafe fn is_known_boss_item_kind(kind: i32) -> bool {
+pub(crate) unsafe fn is_known_boss_item_kind(kind: i32) -> bool {
     kind == *ITEM_KIND_MASTERHAND
         || kind == *ITEM_KIND_PLAYABLE_MASTERHAND
         || kind == *ITEM_KIND_CRAZYHAND

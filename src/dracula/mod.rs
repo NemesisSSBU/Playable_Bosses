@@ -68,6 +68,17 @@ pub unsafe fn reset_match_state(entry_id: usize) {
     TRANSFORM_POS_VALID[entry] = false;
 }
 
+/// The host's spot, or the floor under it while airborne: a squad turn starts on the
+/// revival platform, and phase 1 keeps its spawn height, so it would float out of reach.
+unsafe fn dracula_spawn_pos(module_accessor: *mut BattleObjectModuleAccessor) -> Vector3f {
+    let x = PostureModule::pos_x(module_accessor);
+    let mut y = PostureModule::pos_y(module_accessor);
+    if StatusModule::situation_kind(module_accessor) != *SITUATION_KIND_GROUND {
+        y = crate::aim::floor_below(module_accessor, x, y).unwrap_or(y);
+    }
+    Vector3f { x, y, z: PostureModule::pos_z(module_accessor) }
+}
+
 #[inline(always)]
 unsafe fn restore_dracula_after_item_wipe(
     module_accessor: *mut BattleObjectModuleAccessor,
@@ -129,11 +140,7 @@ unsafe fn restore_dracula_after_item_wipe(
             z: TRANSFORM_POS_Z[ENTRY_ID],
         }
     } else {
-        Vector3f {
-            x: PostureModule::pos_x(module_accessor),
-            y: PostureModule::pos_y(module_accessor),
-            z: PostureModule::pos_z(module_accessor),
-        }
+        dracula_spawn_pos(module_accessor)
     };
     PostureModule::set_pos(boss_boma, &boss_pos);
     PostureModule::set_lr(boss_boma, TRANSFORM_LR[ENTRY_ID]);
@@ -380,7 +387,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 1.0,
                                 *ITEM_INSTANCE_WORK_FLOAT_STRENGTH,
                             );
-                            INITIAL_Y_POS[ENTRY_ID] = PostureModule::pos_y(module_accessor);
+                            let spawn_pos = dracula_spawn_pos(module_accessor);
+                            PostureModule::set_pos(boss_boma, &spawn_pos);
+                            INITIAL_Y_POS[ENTRY_ID] = spawn_pos.y;
                             ModelModule::set_scale(module_accessor, 0.0001);
                             StatusModule::change_status_request_from_script(
                                 boss_boma,
@@ -395,7 +404,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             == *FIGHTER_STATUS_KIND_REBIRTH
                         && StatusModule::status_kind(module_accessor) != *FIGHTER_STATUS_KIND_DEAD
                         && !STOP[ENTRY_ID]
-                        && !CONFIG.options.boss_respawn.unwrap_or(false)
+                        && !crate::config::boss_respawn()
                     {
                         StatusModule::change_status_request_from_script(
                             module_accessor,
@@ -410,7 +419,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             != *FIGHTER_STATUS_KIND_STANDBY
                         && StatusModule::status_kind(module_accessor) != *FIGHTER_STATUS_KIND_DEAD
                         && STOP[ENTRY_ID]
-                        && !CONFIG.options.boss_respawn.unwrap_or(false)
+                        && !crate::config::boss_respawn()
                     {
                         StatusModule::change_status_request_from_script(
                             module_accessor,
@@ -431,9 +440,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         && ModelModule::scale(module_accessor) == 0.0001
                         && StatusModule::status_kind(module_accessor)
                             == *FIGHTER_STATUS_KIND_REBIRTH
+                        && !boss_helpers::hold_for_dying_boss(
+                            module_accessor,
+                            DEAD[ENTRY_ID] && !STOP[ENTRY_ID],
+                        )
                     {
                         if smash::app::smashball::is_training_mode()
-                            || CONFIG.options.boss_respawn.unwrap_or(false)
+                            || crate::config::boss_respawn()
                         {
                             StatusModule::change_status_request_from_script(
                                 module_accessor,
@@ -524,7 +537,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             boss_boma,
                                             *ITEM_INSTANCE_WORK_FLOAT_HP,
                                         );
-                                    DamageModule::add_damage(module_accessor, sub_hp, 0);
+                                    // A dead boss's item keeps losing HP; in Stamina that KO'd the waiting host.
+                                    if !DEAD[ENTRY_ID] {
+                                        DamageModule::add_damage(module_accessor, sub_hp, 0);
+                                    }
                                     WorkModule::set_float(
                                         boss_boma,
                                         999.0,
@@ -820,11 +836,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         if DEAD[ENTRY_ID] == false {
                                             CONTROLLABLE[ENTRY_ID] = false;
                                             DEAD[ENTRY_ID] = true;
-                                            StatusModule::change_status_request_from_script(
-                                                boss_boma,
-                                                *ITEM_STATUS_KIND_DEAD,
-                                                true,
-                                            );
+                                            boss_helpers::request_death(ENTRY_ID, boss_boma);
                                         }
                                     }
                                 }
@@ -848,377 +860,17 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     if DEAD[ENTRY_ID] == false {
                                         CONTROLLABLE[ENTRY_ID] = false;
                                         DEAD[ENTRY_ID] = true;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma,
-                                            *ITEM_STATUS_KIND_DEAD,
-                                            true,
-                                        );
+                                        boss_helpers::request_death(ENTRY_ID, boss_boma);
                                     }
                                 }
                             }
-                            let x = PostureModule::pos_x(boss_boma);
-                            let y = PostureModule::pos_y(boss_boma);
-                            let z = PostureModule::pos_z(boss_boma);
-                            let boss_pos = Vector3f {
-                                x: x,
-                                y: y + 20.0,
-                                z: z,
-                            };
-                            if !CONTROLLABLE[ENTRY_ID]
-                                || boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                    == true
-                            {
-                                if PostureModule::pos_y(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0) + 160.0
-                                {
-                                    let boss_y_pos_2 = Vector3f {
-                                        x: x,
-                                        y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                {
-                                    let boss_x_pos_1 = Vector3f {
-                                        x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0) + 100.0
-                                {
-                                    let boss_x_pos_2 = Vector3f {
-                                        x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                } else if PostureModule::pos_y(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                {
-                                    let boss_y_pos_1 = Vector3f {
-                                        x: x,
-                                        y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: x,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    }
-                                } else {
-                                    PostureModule::set_pos(module_accessor, &boss_pos);
-                                }
-                            } else {
-                                if PostureModule::pos_y(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0) + 160.0
-                                {
-                                    let boss_y_pos_2 = Vector3f {
-                                        x: x,
-                                        y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                    PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                {
-                                    let boss_x_pos_1 = Vector3f {
-                                        x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                    PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                } else if PostureModule::pos_x(boss_boma)
-                                    <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0) + 100.0
-                                {
-                                    let boss_x_pos_2 = Vector3f {
-                                        x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0,
-                                        y: y,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                    PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    if PostureModule::pos_y(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                    {
-                                        let boss_y_pos_1 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    }
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: y,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                } else if PostureModule::pos_y(boss_boma)
-                                    >= dead_range(fighter.lua_state_agent).y.abs() - 100.0
-                                {
-                                    let boss_y_pos_1 = Vector3f {
-                                        x: x,
-                                        y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                        z: z,
-                                    };
-                                    PostureModule::set_pos(module_accessor, &boss_y_pos_1);
-                                    PostureModule::set_pos(boss_boma, &boss_y_pos_1);
-                                    if PostureModule::pos_y(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                            + 160.0
-                                    {
-                                        let boss_y_pos_2 = Vector3f {
-                                            x: x,
-                                            y: (dead_range(fighter.lua_state_agent).y.abs() * -1.0)
-                                                + 160.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_y_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_y_pos_2);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        >= dead_range(fighter.lua_state_agent).x.abs() - 100.0
-                                    {
-                                        let boss_x_pos_1 = Vector3f {
-                                            x: dead_range(fighter.lua_state_agent).x.abs() - 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_1);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_1);
-                                    }
-                                    if PostureModule::pos_x(boss_boma)
-                                        <= (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                            + 100.0
-                                    {
-                                        let boss_x_pos_2 = Vector3f {
-                                            x: (dead_range(fighter.lua_state_agent).x.abs() * -1.0)
-                                                + 100.0,
-                                            y: dead_range(fighter.lua_state_agent).y.abs() - 100.0,
-                                            z: z,
-                                        };
-                                        PostureModule::set_pos(module_accessor, &boss_x_pos_2);
-                                        PostureModule::set_pos(boss_boma, &boss_x_pos_2);
-                                    }
-                                } else {
-                                    PostureModule::set_pos(module_accessor, &boss_pos);
-                                }
-                            }
+                            boss_helpers::keep_boss_in_dead_range(
+                                dead_range(fighter.lua_state_agent),
+                                module_accessor,
+                                boss_boma,
+                                CONTROLLABLE[ENTRY_ID] && !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID),
+                                20.0,
+                            );
                         }
                     }
 
@@ -1266,21 +918,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     {
                                         DamageModule::heal(module_accessor, -999.9, 0);
                                         CONTROLLABLE[ENTRY_ID] = false;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma,
-                                            *ITEM_STATUS_KIND_DEAD,
-                                            true,
-                                        );
+                                        boss_helpers::request_death(ENTRY_ID, boss_boma);
                                     }
                                 } else {
                                     if DEAD[ENTRY_ID] == false {
                                         CONTROLLABLE[ENTRY_ID] = false;
                                         DEAD[ENTRY_ID] = true;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma,
-                                            *ITEM_STATUS_KIND_DEAD,
-                                            true,
-                                        );
+                                        boss_helpers::request_death(ENTRY_ID, boss_boma);
                                     }
                                 }
                             }
@@ -1300,11 +944,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         let hp = crate::party::hp(ENTRY_ID, CONFIG.options.dracula_phase_2_hp());
                                         DamageModule::heal(module_accessor, -1.0 * hp, 0);
                                         CONTROLLABLE[ENTRY_ID] = false;
-                                        StatusModule::change_status_request_from_script(
-                                            boss_boma,
-                                            *ITEM_STATUS_KIND_DEAD,
-                                            true,
-                                        );
+                                        boss_helpers::request_death(ENTRY_ID, boss_boma);
                                     }
                                 }
                             }
@@ -1410,7 +1050,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             boss_boma,
                                             *ITEM_INSTANCE_WORK_FLOAT_HP,
                                         );
-                                    DamageModule::add_damage(module_accessor, sub_hp, 0);
+                                    // A dead boss's item keeps losing HP; in Stamina that KO'd the waiting host.
+                                    if !DEAD[ENTRY_ID] {
+                                        DamageModule::add_damage(module_accessor, sub_hp, 0);
+                                    }
                                     WorkModule::set_float(
                                         boss_boma,
                                         999.0,
@@ -1524,7 +1167,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     if sv_information::is_ready_go() == true {
                         if DEAD[ENTRY_ID] == true {
                             if STOP[ENTRY_ID] == false
-                                && CONFIG.options.boss_respawn.unwrap_or(false)
+                                && crate::config::boss_respawn()
                                 && StatusModule::status_kind(module_accessor)
                                     != *FIGHTER_STATUS_KIND_STANDBY
                             {
@@ -1534,7 +1177,21 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     true,
                                 );
                             }
-                            if MotionModule::frame(boss_boma) > 250.0 {
+                            // A phase one death (a Stamina knockout, with less HP than phase one has)
+                            // runs into the change to phase two: end it there.
+                            let changing = StatusModule::status_kind(boss_boma)
+                                == *ITEM_DRACULA_STATUS_KIND_CHANGE_START;
+                            if changing {
+                                StatusModule::change_status_force(
+                                    boss_boma,
+                                    *ITEM_STATUS_KIND_STANDBY,
+                                    true,
+                                );
+                            }
+                            if (MotionModule::frame(boss_boma) > 250.0
+                                && !boss_helpers::death_pending(ENTRY_ID))
+                                || changing
+                            {
                                 HitModule::set_whole(
                                     module_accessor,
                                     smash::app::HitStatus(*HIT_STATUS_OFF),
@@ -1549,18 +1206,20 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     0,
                                 );
                                 ItemModule::remove_all(module_accessor);
-                                if STOP[ENTRY_ID] == false
-                                    && CONFIG.options.boss_respawn.unwrap_or(false)
-                                {
+                                if STOP[ENTRY_ID] == false && crate::config::boss_respawn() {
                                     StatusModule::change_status_request_from_script(
                                         module_accessor,
-                                        *FIGHTER_STATUS_KIND_DEAD,
+                                        boss_helpers::host_death(module_accessor),
                                         true,
                                     );
                                     STOP[ENTRY_ID] = true;
                                 }
+                                // A host in STANDBY is already out: a KO'd squad member whose stock
+                                // now belongs to the next one, or an eliminated player.
                                 if STOP[ENTRY_ID] == false
-                                    && !CONFIG.options.boss_respawn.unwrap_or(false)
+                                    && !crate::config::boss_respawn()
+                                    && StatusModule::status_kind(module_accessor)
+                                        != *FIGHTER_STATUS_KIND_STANDBY
                                 {
                                     if boss_helpers::stock_count_entry(fighter_manager, ENTRY_ID)
                                         != 0
@@ -1569,7 +1228,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     {
                                         StatusModule::change_status_request_from_script(
                                             module_accessor,
-                                            *FIGHTER_STATUS_KIND_DEAD,
+                                            boss_helpers::host_death(module_accessor),
                                             true,
                                         );
                                         boss_helpers::stop_hidden_host_knockout_sfx(
@@ -1583,7 +1242,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     {
                                         StatusModule::change_status_request_from_script(
                                             module_accessor,
-                                            *FIGHTER_STATUS_KIND_DEAD,
+                                            boss_helpers::host_death(module_accessor),
                                             true,
                                         );
                                         boss_helpers::stop_hidden_host_knockout_sfx(
@@ -1603,10 +1262,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             {
                                 if StatusModule::status_kind(boss_boma) != *ITEM_STATUS_KIND_STANDBY
                                 {
+                                    let native_finish = crate::boss_finish::native(boss_boma);
                                     if MotionModule::frame(boss_boma) == 0.0 {
-                                        smash_script::macros::CAM_ZOOM_IN_arg5(
-                                            fighter, 0.0, 0.0, 5.0, 0.0, 0.0,
-                                        );
+                                        if !native_finish {
+                                            smash_script::macros::CAM_ZOOM_IN_arg5(
+                                                fighter, 0.0, 0.0, 5.0, 0.0, 0.0,
+                                            );
+                                        }
                                         smash_script::macros::EFFECT_OFF_KIND(
                                             fighter,
                                             Hash40::new("sys_dead"),
@@ -1652,20 +1314,22 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             false,
                                         );
                                     }
-                                    if MotionModule::frame(boss_boma) == 0.5 {
+                                    if !native_finish && MotionModule::frame(boss_boma) == 0.5 {
                                         SlowModule::set_whole(module_accessor, 100, 0);
                                     }
-                                    if MotionModule::frame(boss_boma) == 1.0 {
+                                    if !native_finish && MotionModule::frame(boss_boma) == 1.0 {
                                         SlowModule::clear_whole(module_accessor);
                                         SlowModule::set_whole(module_accessor, 10, 0);
                                         CameraModule::reset_all(module_accessor);
                                     }
-                                    if MotionModule::frame(boss_boma) >= 1.1 {
+                                    if !native_finish && MotionModule::frame(boss_boma) >= 1.1 {
                                         CameraModule::reset_all(module_accessor);
                                     }
                                     if MotionModule::frame(boss_boma) >= 5.0 {
-                                        CameraModule::reset_all(module_accessor);
-                                        smash_script::macros::CAM_ZOOM_OUT(fighter);
+                                        if !native_finish {
+                                            CameraModule::reset_all(module_accessor);
+                                            smash_script::macros::CAM_ZOOM_OUT(fighter);
+                                        }
                                         smash_script::macros::EFFECT_OFF_KIND(
                                             fighter,
                                             Hash40::new("sys_bg_criticalhit"),
@@ -1678,7 +1342,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                             true,
                                             false,
                                         );
-                                        SlowModule::clear_whole(module_accessor);
+                                        if !native_finish {
+                                            SlowModule::clear_whole(module_accessor);
+                                        }
                                     }
                                     if MotionModule::frame(boss_boma)
                                         >= MotionModule::end_frame(boss_boma)

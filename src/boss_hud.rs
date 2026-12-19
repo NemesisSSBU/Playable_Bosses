@@ -1,7 +1,7 @@
 //! The fighter thread publishes numbers only. The UI thread owns all layout access.
 use crate::{boss_helpers, config::CONFIG, MAX_FIGHTERS};
 use smash::app::{
-    lua_bind::{DamageModule, FighterEntry, FighterManager},
+    lua_bind::{FighterEntry, FighterManager},
     BattleObjectModuleAccessor as Host, FighterUtil,
 };
 use smash::lua2cpp::L2CFighterCommon;
@@ -91,10 +91,15 @@ impl Frame {
         }
     }
 
-    pub(super) unsafe fn observe(&mut self, host: *mut Host, cap: Option<f32>) {
+    /// The match is over and its boss frames no longer run: the last number stays up.
+    pub(super) fn keep(&mut self) {
+        self.slot = None;
+    }
+
+    pub(super) unsafe fn observe(&mut self, host: *mut Host, cap: Option<f32>, damage: f32) {
         if let Some(e) = self.slot.filter(|_| !FighterUtil::is_hp_mode(host)) {
             let Some((cap, hp)) =
-                cap.and_then(|cap| Some((cap, health_tenths(cap, DamageModule::damage(host, 0))?)))
+                cap.and_then(|cap| Some((cap, health_tenths(cap, damage)?)))
             else {
                 return;
             };
@@ -146,9 +151,10 @@ impl Frame {
             .or_else(|| crate::rathalos::hud_cap(e, o))
             .or_else(|| crate::galeem::hud_cap(e, o))
             .or_else(|| crate::dharkon::hud_cap(e, o));
-        crate::boss_bar::observe(host, e, cap);
+        boss_helpers::sudden_death(e, host, cap);
+        let damage = crate::boss_bar::observe(host, e, cap);
         if ENABLED.load(Relaxed) {
-            self.observe(host, cap);
+            self.observe(host, cap, damage);
         }
     }
 }

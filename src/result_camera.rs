@@ -2,16 +2,16 @@
 //!
 //! Battle teardown remains quarantined. Once the native Result scene is live
 //! (stage 0x136), each boss Mario host may create a presentation item and the
-//! winner reuses Giga Bowser's unanimated wide camera. Galeem, Dharkon, and
-//! Giga Bowser are excluded from item recreation.
+//! winner reuses Giga Bowser's unanimated wide camera. Giga Bowser is a fighter,
+//! so he needs no item.
 
 use smash::app::lua_bind::{
-    AttackModule, CameraModule, FighterManager, HitModule, ItemModule, JostleModule, LinkModule,
-    ModelModule, MotionModule, PostureModule, SoundModule, StatusModule, VisibilityModule,
-    WorkModule,
+    AttackModule, CameraModule, FighterEntry, FighterManager, HitModule, ItemModule, JostleModule,
+    KineticModule, LinkModule, ModelModule, MotionModule, PostureModule, SoundModule, StatusModule,
+    VisibilityModule, WorkModule,
 };
 use smash::app::sv_battle_object;
-use smash::app::{BattleObjectModuleAccessor, ItemKind};
+use smash::app::{BattleObjectModuleAccessor, FighterEntryID, ItemKind};
 use smash::lib::lua_const::*;
 use smash::phx::{Hash40, Vector3f};
 
@@ -22,12 +22,17 @@ const MAX_RESULT_REFERENCE_SAMPLES: u8 = 4;
 const GIGA_BOWSER_REFERENCE_STABLE_SAMPLES: u8 = 2;
 const MAX_RESULT_WIDE_CAMERA_REASSERTIONS: u8 = 90;
 const RESULT_ITEM_SETTLE_TICKS: u32 = 12;
-const RESULT_PRESENTATION_SCALE: f32 = 0.4;
 const DEFAULT_GIGA_BOWSER_RESULT_CAMERA_TYPE: i32 = 0;
 
 extern "C" {
     #[link_name = "\u{1}_ZN3app10item_other6removeEPNS_26BattleObjectModuleAccessorE"]
     fn remove_result_presentation_item(module_accessor: *mut BattleObjectModuleAccessor);
+    #[link_name = "\u{1}_ZN3app17sv_camera_manager7get_posEv"]
+    fn camera_eye();
+    #[link_name = "\u{1}_ZN3app17sv_camera_manager10get_targetEv"]
+    fn camera_target();
+    #[link_name = "\u{1}_ZN3app17sv_camera_manager7get_fovEv"]
+    fn camera_fov() -> f32;
 }
 
 // Optional hardware-captured override. Camera type 0 is Giga Bowser's native
@@ -245,6 +250,7 @@ struct ResultPresentationState {
     attempted: bool,
     object_id: u32,
     item_kind: i32,
+    pos: Vector3f,
 }
 
 impl ResultPresentationState {
@@ -253,6 +259,11 @@ impl ResultPresentationState {
             attempted: false,
             object_id: 0,
             item_kind: -1,
+            pos: Vector3f {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
         }
     }
 }
@@ -507,7 +518,7 @@ fn verified_giga_bowser_wide_camera_reference() -> Option<ResultWideCameraRefere
 
 #[inline(always)]
 fn result_presentation_allowed(key: &str) -> bool {
-    !matches!(key, "galeem" | "dharkon" | "giga_bowser")
+    key != "giga_bowser"
 }
 
 #[inline(always)]
@@ -518,6 +529,8 @@ unsafe fn result_item_kind_for_profile(key: &str) -> Option<i32> {
     match key {
         "master_hand" | "wol_master_hand" => Some(*ITEM_KIND_MASTERHAND),
         "crazy_hand" => Some(*ITEM_KIND_CRAZYHAND),
+        "galeem" => Some(*ITEM_KIND_KIILA),
+        "dharkon" => Some(*ITEM_KIND_DARZ),
         "dracula" => Some(*ITEM_KIND_DRACULA),
         "ganon_boss" => Some(*ITEM_KIND_GANONBOSS),
         "galleom" => Some(*ITEM_KIND_GALLEOM),
@@ -881,7 +894,7 @@ pub unsafe fn observe_battle_identity(module_accessor: *mut BattleObjectModuleAc
             state.logical_ui_hash,
             previous.logical_ui_hash,
             profile
-                .map(|profile| profile.key != "galeem" && profile.key != "dharkon")
+                .map(|profile| result_presentation_allowed(profile.key))
                 .unwrap_or(false)
         );
     }
@@ -1312,6 +1325,227 @@ unsafe fn detach_result_presentation_item(
     }
 }
 
+/// Start of the game's function that sets how a model's materials write transparency: solid for
+/// fighters, see-through for items.
+const SET_BLEND: [u32; 14] = [
+    0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 0xa90357f6, 0xa9044ff4, 0xa9057bfd, 0x910143fd, 0xd108c3ff,
+    0x7100081f, 0x540000e1, 0x320003e8, 0x2a1f03f9, 0x290123ff, 0xf940105c,
+];
+static mut SET_BLEND_FN: usize = 0;
+
+unsafe fn word_at(base: usize, offset: usize) -> usize {
+    *((base + offset) as *const usize)
+}
+
+/// The results screen draws each loser's panel as a separate picture and gives the fighter's
+/// model that picture's number: the losers count up from 0, the winner in the main one is -1.
+unsafe fn result_view(boma: *mut BattleObjectModuleAccessor) -> i32 {
+    // A ModelModule (+0x78) function without an exported name.
+    let model = word_at(boma as usize, 0x78);
+    let get_view: unsafe extern "C" fn(usize) -> i32 =
+        core::mem::transmute(word_at(word_at(model, 0), 0x2b8));
+    get_view(model)
+}
+
+/// Put the boss item in its fighter's picture. The panels are cut out by transparency, so it
+/// needs a fighter's blending too, or its panel stays empty.
+unsafe fn match_host_result_view(
+    host: *mut BattleObjectModuleAccessor,
+    item: *mut BattleObjectModuleAccessor,
+) -> i32 {
+    let view = result_view(host);
+    if SET_BLEND_FN == 0 || view < 0 || result_view(item) == view {
+        return view;
+    }
+    let (host_model, item_model) = (word_at(host as usize, 0x78), word_at(item as usize, 0x78));
+    let drawn = word_at(word_at(word_at(word_at(item_model, 0x10), 0x480), 0), 0);
+    // The fighter's own settings: Galeem's and Dharkon's say they are part of a stage.
+    let settings = word_at(word_at(host_model, 0x10), 0x440);
+    let set_blend: unsafe extern "C" fn(i32, usize, usize) = core::mem::transmute(SET_BLEND_FN);
+    set_blend(0, settings, word_at(drawn, 0x108));
+    let set_view: unsafe extern "C" fn(usize, i32, bool) =
+        core::mem::transmute(word_at(word_at(item_model, 0), 0x2a0));
+    set_view(item_model, view, false);
+    view
+}
+
+/// Giga Bowser is a fighter and always shows, but he has no winning or losing pose, so he would
+/// stand with his arms straight out, behind his own name or too large for a loser's panel.
+pub unsafe fn pose_giga_bowser(module_accessor: *mut BattleObjectModuleAccessor) {
+    const ORIGIN: Vector3f = Vector3f {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    // Where the game stood each one, and where he was put instead.
+    static mut SPOT: [(Vector3f, Vector3f); MAX_FIGHTERS] = [(ORIGIN, ORIGIN); MAX_FIGHTERS];
+    let entry = boss_helpers::entry_id(module_accessor);
+    let fighter_manager = boss_helpers::fighter_manager();
+    if entry >= MAX_FIGHTERS
+        || fighter_manager.is_null()
+        || !FighterManager::is_result_mode(fighter_manager)
+        || smash::app::stage::get_stage_id() != boss_helpers::STAGE_ID_RESULT
+    {
+        return;
+    }
+    if MotionModule::motion_kind(module_accessor) != smash::hash40("wait") {
+        MotionModule::change_motion(
+            module_accessor,
+            Hash40::new("wait"),
+            0.0,
+            1.0,
+            false,
+            0.0,
+            false,
+            false,
+        );
+    }
+    // The game hides a second Giga Bowser.
+    VisibilityModule::set_whole(module_accessor, true);
+    let now = result_host_pos(module_accessor);
+    let (spot, put) = SPOT[entry];
+    if (now.x - put.x).hypot(now.z - put.z) > 0.1 {
+        SPOT[entry] = (now, now);
+        return;
+    }
+    // The camera follows a fighter, so it has to stay on the spot he is moved away from.
+    CameraModule::set_enable_update_pos(module_accessor, 0, 0);
+    let (scale, pos, rot) = if result_view(module_accessor) >= 0 {
+        let (scale, _, y) = loser_panel_fit("giga_bowser");
+        (scale, Vector3f { y, ..spot }, ORIGIN)
+    } else {
+        winner_fit("giga_bowser", &spot)
+    };
+    SPOT[entry] = (spot, pos);
+    ModelModule::set_scale(module_accessor, scale);
+    PostureModule::set_rot(module_accessor, &rot, 0);
+    PostureModule::set_pos(module_accessor, &pos);
+}
+
+/// The game returns a vector in one SIMD register, which Rust cannot declare for an import.
+unsafe fn camera_vector(get: unsafe extern "C" fn()) -> [f32; 3] {
+    let get: unsafe extern "C" fn() -> core::arch::aarch64::float32x4_t = core::mem::transmute(get);
+    let [x, y, z, _]: [f32; 4] = core::mem::transmute(get());
+    [x, y, z]
+}
+
+/// The middle of a boss as seen from its own origin, and its height.
+fn boss_middle_and_height(key: &str) -> ([f32; 3], f32) {
+    match key {
+        "galeem" => ([0.0, -11.4, -62.6], 163.0),
+        "dharkon" => ([-8.0, -0.6, -96.2], 163.0),
+        "galleom" => ([0.0, 45.0, 0.0], 120.0),
+        "rathalos" => ([0.0, 40.0, 0.0], 105.0),
+        "dracula" => ([0.0, 12.0, 0.0], 28.0),
+        "giga_bowser" => ([0.0, 24.0, 8.0], 64.0),
+        "ganon_boss" => ([0.0, 25.0, 0.0], 56.0),
+        // Marx and the hands.
+        _ => ([0.0, 24.0, 0.0], 56.0),
+    }
+}
+
+/// The fighter a player is shown as (not, say, a Pokémon Trainer's resting Pokémon).
+unsafe fn current_fighter(entry: i32) -> Option<u32> {
+    let fighter_manager = boss_helpers::fighter_manager();
+    if fighter_manager.is_null() {
+        return None;
+    }
+    let entry = FighterManager::get_fighter_entry(fighter_manager, FighterEntryID(entry))
+        as *mut smash::app::FighterEntry;
+    let fighter = (!entry.is_null()).then(|| FighterEntry::current_fighter_id(entry) as u32)?;
+    sv_battle_object::is_active(fighter).then_some(fighter)
+}
+
+/// Fighters in the main picture. The game's own list of winners leaves out a teammate that was
+/// already knocked out, but still shows it.
+unsafe fn shown_winners() -> usize {
+    let fighter_manager = boss_helpers::fighter_manager();
+    if fighter_manager.is_null() {
+        return 0;
+    }
+    (0..FighterManager::entry_count(fighter_manager))
+        .filter_map(|entry| current_fighter(entry))
+        .filter(|fighter| result_view(sv_battle_object::module_accessor(*fighter)) < 0)
+        .count()
+}
+
+/// Scale, position and rotation of a winning boss, which is placed by the camera.
+unsafe fn winner_fit(key: &str, spot: &Vector3f) -> (f32, Vector3f, Vector3f) {
+    let (center, height) = boss_middle_and_height(key);
+    let (scale, [x, y, z], turn) = fit_to_camera(
+        camera_vector(camera_eye),
+        camera_vector(camera_target),
+        camera_fov(),
+        [spot.x, spot.y, spot.z],
+        center,
+        height,
+        shown_winners() < 2,
+    );
+    let rot = Vector3f {
+        x: 0.0,
+        y: turn,
+        z: 0.0,
+    };
+    (scale, Vector3f { x, y, z }, rot)
+}
+
+/// Size, position and turn (degrees) that show all of a boss from the front in any of the
+/// victory shots: right of the name when it won alone, at its own spot in a winning team.
+fn fit_to_camera(
+    eye: [f32; 3],
+    target: [f32; 3],
+    fov_degrees: f32,
+    host: [f32; 3],
+    center: [f32; 3],
+    height: f32,
+    alone: bool,
+) -> (f32, [f32; 3], f32) {
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let look = sub(target, eye);
+    let look = look.map(|axis| axis / dot(look, look).sqrt());
+    let flat = look[0].hypot(look[2]).max(0.001);
+    let right = [-look[2] / flat, 0.0, look[0] / flat];
+    let up = [-right[2] * look[1], flat, right[0] * look[1]];
+    // Nearer than the winner's spot, so a camera looking down does not sink it into the floor.
+    let to_host = sub(host, eye).map(|axis| axis * 0.6);
+    let depth = dot(to_host, look);
+    let half_height = depth * (fov_degrees.to_radians() / 2.0).tan();
+    let (scale, side) = if alone {
+        (1.43 * half_height / height, 0.4 * half_height * 16.0 / 9.0)
+    } else {
+        (1.09 * half_height / height, dot(to_host, right))
+    };
+    let middle: [f32; 3] = core::array::from_fn(|axis| {
+        eye[axis] + look[axis] * depth + right[axis] * side + up[axis] * half_height * 0.1
+    });
+    let front = sub(eye, middle);
+    let flat = front[0].hypot(front[2]).max(0.001);
+    let front = [front[0] / flat, 0.0, front[2] / flat];
+    let across = [front[2], 0.0, -front[0]];
+    let pos = core::array::from_fn(|axis| {
+        let center =
+            across[axis] * center[0] + [0.0, center[1], 0.0][axis] + front[axis] * center[2];
+        middle[axis] - center * scale
+    });
+    (scale, pos, front[0].atan2(front[2]).to_degrees())
+}
+
+/// How large a boss is in a loser's panel, and how far right and up it is moved to fill it.
+fn loser_panel_fit(key: &str) -> (f32, f32, f32) {
+    match key {
+        "galeem" => (0.05, -1.0, 11.5),
+        "dharkon" => (0.055, -0.5, 10.0),
+        "galleom" => (0.1, 0.0, 4.5),
+        "rathalos" => (0.11, 0.0, 5.8),
+        "dracula" => (0.65, 0.0, -4.0),
+        "giga_bowser" => (0.035, 0.0, 9.6),
+        "ganon_boss" => (0.2, 0.0, 5.0),
+        // Marx and the hands.
+        _ => (0.18, 0.0, 6.0),
+    }
+}
+
 #[inline(always)]
 unsafe fn maintain_result_presentation_item(
     module_accessor: *mut BattleObjectModuleAccessor,
@@ -1331,8 +1565,8 @@ unsafe fn maintain_result_presentation_item(
     }
     HitModule::set_whole(item_boma, smash::app::HitStatus(*HIT_STATUS_OFF), 0);
     JostleModule::set_status(item_boma, false);
+    KineticModule::unable_energy_all(item_boma);
     VisibilityModule::set_whole(item_boma, true);
-    ModelModule::set_scale(item_boma, RESULT_PRESENTATION_SCALE);
     let motion = result_idle_motion_for_profile(profile.key);
     if initialize || MotionModule::motion_kind(item_boma) != smash::hash40(motion) {
         MotionModule::change_motion(
@@ -1346,7 +1580,44 @@ unsafe fn maintain_result_presentation_item(
             false,
         );
     }
-    PostureModule::set_pos(item_boma, &result_host_pos(module_accessor));
+    let mut pos = result_host_pos(module_accessor);
+    let scale;
+    if match_host_result_view(module_accessor, item_boma) >= 0 {
+        let (fit, x, y) = loser_panel_fit(profile.key);
+        scale = fit;
+        pos.x += x;
+        pos.y += y;
+    } else {
+        let (fit, spot, rot) = winner_fit(profile.key, &pos);
+        scale = fit;
+        pos = spot;
+        PostureModule::set_rot(item_boma, &rot, 0);
+    }
+    ModelModule::set_scale(item_boma, scale);
+    RESULT_PRESENTATION[boss_helpers::entry_id(module_accessor)].pos = pos;
+    PostureModule::set_pos(item_boma, &pos);
+}
+
+/// A boss's own idle script keeps it near the stage, but the losers' panels are filmed far
+/// outside it, so on the results screen a shown boss stays where its fighter stands.
+#[skyline::hook(replace = PostureModule::set_pos)]
+unsafe fn hold_presentation_pos(boma: *mut BattleObjectModuleAccessor, pos: *const Vector3f) {
+    if smash::app::stage::get_stage_id() == boss_helpers::STAGE_ID_RESULT {
+        let id = (*boma).battle_object_id;
+        let shown = &*(&raw const RESULT_PRESENTATION);
+        if let Some(shown) = shown
+            .iter()
+            .find(|shown| shown.object_id != 0 && shown.object_id == id)
+        {
+            return original!()(boma, &shown.pos);
+        }
+    }
+    original!()(boma, pos)
+}
+
+pub fn install() {
+    unsafe { SET_BLEND_FN = crate::light_dark::find_unique(&SET_BLEND).unwrap_or(0) };
+    skyline::install_hooks!(hold_presentation_pos);
 }
 
 #[inline(always)]
@@ -1399,6 +1670,11 @@ unsafe fn apply_result_presentation(
             attempted: true,
             object_id: held_id,
             item_kind,
+            pos: Vector3f {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
         };
         maintain_result_presentation_item(module_accessor, held_boma, held_id, profile, true);
         return;
@@ -1493,12 +1769,37 @@ pub unsafe fn frame(module_accessor: *mut BattleObjectModuleAccessor) {
 mod tests {
     use super::{
         active_result_pipeline_stage_name, camera_type_as_i32, custom_result_pipeline_enabled,
-        next_result_identity, result_idle_motion_for_profile, result_presentation_allowed,
-        result_presentation_retirement_action, result_profile_for_ui_hash, ResultIdentity,
-        ResultPresentationRetirementAction, CUSTOM_RESULT_AUDIO_ENABLED,
-        DEFAULT_GIGA_BOWSER_RESULT_CAMERA_TYPE, RESULT_ITEM_CREATION_ENABLED,
-        RESULT_PRESENTATION_SCALE,
+        fit_to_camera, next_result_identity, result_idle_motion_for_profile,
+        result_presentation_allowed, result_presentation_retirement_action,
+        result_profile_for_ui_hash, ResultIdentity, ResultPresentationRetirementAction,
+        CUSTOM_RESULT_AUDIO_ENABLED, DEFAULT_GIGA_BOWSER_RESULT_CAMERA_TYPE,
+        RESULT_ITEM_CREATION_ENABLED,
     };
+
+    #[test]
+    fn winner_is_framed_right_of_the_name_and_faces_every_camera() {
+        let center = [-8.0, -0.6, -96.2];
+        // Mario's victory shots: from the front, and from behind and above.
+        for (eye, target, fov) in [
+            ([-11.2, 8.5, 29.1], [-10.8, 8.5, 28.2], 26.2),
+            ([-75.5, 39.4, -70.4], [-74.8, 39.1, -69.7], 36.0),
+        ] {
+            let (scale, pos, turn) = fit_to_camera(eye, target, fov, [0.0; 3], center, 163.0, true);
+            let (sin, cos) = turn.to_radians().sin_cos();
+            let to_middle = [
+                pos[0] + scale * (center[0] * cos + center[2] * sin) - eye[0],
+                pos[1] + scale * center[1] - eye[1],
+                pos[2] + scale * (center[2] * cos - center[0] * sin) - eye[2],
+            ];
+            let look = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+            let depth = to_middle[0] * look[0] + to_middle[2] * look[2];
+            let side = to_middle[2] * look[0] - to_middle[0] * look[2];
+            assert!(scale > 0.0 && depth > 0.0);
+            assert!((0.1..0.5).contains(&(side / depth)), "{}", side / depth);
+            let away = to_middle[0].hypot(to_middle[2]);
+            assert!((sin * to_middle[0] + cos * to_middle[2]) / away < -0.999);
+        }
+    }
 
     #[test]
     fn centralized_result_pipeline_keeps_camera_and_presentation() {
@@ -1507,16 +1808,15 @@ mod tests {
         assert!(RESULT_ITEM_CREATION_ENABLED);
         assert!(!CUSTOM_RESULT_AUDIO_ENABLED);
         assert_eq!(DEFAULT_GIGA_BOWSER_RESULT_CAMERA_TYPE, 0);
-        assert_eq!(RESULT_PRESENTATION_SCALE, 0.4);
         assert_eq!(result_idle_motion_for_profile("rathalos"), "hovering_move");
         assert_eq!(result_idle_motion_for_profile("master_hand"), "wait");
         assert_eq!(result_idle_motion_for_profile("marx"), "wait");
     }
 
     #[test]
-    fn result_item_creation_skips_galeem_dharkon_and_giga_bowser() {
-        assert!(!result_presentation_allowed("galeem"));
-        assert!(!result_presentation_allowed("dharkon"));
+    fn result_item_creation_skips_only_giga_bowser() {
+        assert!(result_presentation_allowed("galeem"));
+        assert!(result_presentation_allowed("dharkon"));
         assert!(!result_presentation_allowed("giga_bowser"));
         assert!(result_presentation_allowed("master_hand"));
         assert!(result_presentation_allowed("crazy_hand"));

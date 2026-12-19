@@ -9,7 +9,7 @@ use smash::{
     lib::lua_const::*,
 };
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     OnceLock,
 };
 const INVALID: u32 = 0x50000000;
@@ -26,21 +26,32 @@ struct Lease {
     light: bool,
     /// Loaded as the boss's own light/dark puppet (see `load_type`).
     native: bool,
+    /// The fighter has been lifted to drop in (see `drop_in`).
+    dropped: bool,
 }
 static LEASES: Mutex<[Option<Lease>; 8]> = Mutex::new([None; 8]);
 static LAST: Mutex<[i32; 8]> = Mutex::new([-1; 8]);
 static CPU_SITE: OnceLock<usize> = OnceLock::new();
 static MODE_BYTE: OnceLock<usize> = OnceLock::new();
 static METAMON_LOAD: OnceLock<usize> = OnceLock::new();
+static NO_STALL: OnceLock<NoStall> = OnceLock::new();
+/// A summon is replacing an old fighter this frame (see `release_bank`).
+static REPLACING: AtomicBool = AtomicBool::new(false);
+/// Sound banks of replaced fighters that are still unloading: (bank, generation).
+static UNLOADING: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
+/// Each boss's last fighter, (object id, frames since it left), until its weapons are cleared.
+static LEFTOVER: Mutex<[Option<(u32, u32)>; 8]> = Mutex::new([None; 8]);
 static HUMAN_ROUTES: AtomicU8 = AtomicU8::new(0);
 /// Bosses whose body is hidden while their puppet fights.
 static HIDDEN: AtomicU8 = AtomicU8::new(0);
 /// Per-boss frame clock and the frame a CPU boss may summon again.
 static CLOCK: Mutex<[(u32, u32); 8]> = Mutex::new([(0, 0); 8]);
+// A puppet sent off by `abandon`, and when (see `remove_stray`).
+static STRAY: Mutex<[(u32, u32); 8]> = Mutex::new([(0, 0); 8]);
 /// Clock frame a hidden boss began its return teleport (0 = not returning).
 static RETURNING: Mutex<[u32; 8]> = Mutex::new([0; 8]);
-/// Native TELEPORT plays this vanish first, then the appear motion at the new spot.
-const TELEPORT_START_MOTION: u64 = 0xe1a3d86af;
+/// Native TELEPORT plays a vanish (teleport_start) first, then this appear motion at the new spot.
+const TELEPORT_END_MOTION: u64 = 0xc57f0d485;
 /// Native puppet life (13.0.5 Galeem configure: 480 frames, then SUICIDE_BOMB).
 const PUPPET_LIFE: u32 = 480;
 /// A CPU boss would otherwise re-summon as soon as it returns and stay hidden.
@@ -66,7 +77,12 @@ pub fn reset(n: usize) {
         HIDDEN.fetch_and(!(1 << n), Ordering::Release);
         CLOCK.lock()[n] = (0, 0);
         RETURNING.lock()[n] = 0;
+        LEFTOVER.lock()[n] = None;
     }
+}
+/// The summoned fighter is gone and the boss is teleporting back in.
+pub fn returning(n: usize) -> bool {
+    RETURNING.lock().get(n).is_some_and(|&t| t != 0)
 }
 fn release(n: usize) {
     if n < 8 {
@@ -77,8 +93,28 @@ fn release(n: usize) {
             c[n].1 = c[n].0 + CPU_COOLDOWN;
         }
         if let Some(x) = lease.filter(|x| x.child != INVALID) {
+            // The boss plays the puppet's countdown (see `lease_tick`); it ends with the puppet.
+            if let Some(body) = unsafe { obj(x.body) } {
+                unsafe { SoundModule::stop_se(body, smash::phx::Hash40::new_raw(countdown_se(x.light)), 0) };
+            }
+            LEFTOVER.lock()[n] = Some((x.child, 0));
             crate::boss_log!("[PB][RosterSummon] release entry={n} child={:x} body={:x}", x.child, x.body);
         }
+    }
+}
+/// Without its lease the blast stops halfway and the fighter stays, unseen but still hittable,
+/// for the rest of the match: a boss knocked out mid-summon left one each life (13.0.5).
+/// A second on, remove it the way a finished blast does.
+unsafe fn remove_stray(n: usize, now: u32) {
+    let (id, since) = STRAY.lock()[n];
+    if id == 0 || now.wrapping_sub(since) < 60 {
+        return;
+    }
+    STRAY.lock()[n] = (0, 0);
+    if let Some(b) = obj(id) {
+        let slot = crate::boss_helpers::entry_id(b);
+        crate::boss_log!("[PB][RosterSummon] removed {id:x} (entry {slot}), stuck in its blast");
+        crate::mob_smash::remove_puppet(slot);
     }
 }
 /// End a lease early without leaving its fighter behind as a CPU puppet: blow
@@ -86,6 +122,7 @@ fn release(n: usize) {
 unsafe fn abandon(n: usize, x: &Lease, child: Option<*mut Boma>) {
     if let Some(b) = child.or_else(|| obj(x.child)) {
         StatusModule::change_status_request_from_script(b, *FIGHTER_STATUS_KIND_SUICIDE_BOMB, false);
+        STRAY.lock()[n] = ((*b).battle_object_id, CLOCK.lock()[n].0);
     } else if let Some(item) = obj(x.item).filter(|&i| StatusModule::status_kind(i) != *ITEM_STATUS_KIND_LOST) {
         let manager = crate::boss_helpers::item_manager();
         if !manager.is_null() {
@@ -106,10 +143,8 @@ unsafe fn landing_point(host: *mut Boma, body: *mut Boma) -> Option<smash::phx::
     use smash::phx::{Vector2f, Vector3f};
     let x = PostureModule::pos_x(body);
     let y = PostureModule::pos_y(body).max(70.);
-    let ray = Vector2f { x: 0., y: -300. };
-    let mut hit = Vector2f { x: 0., y: 0. };
     for xx in [x, x * 0.5, 0.] {
-        if GroundModule::ray_check_hit_pos(host, &Vector2f { x: xx, y }, &ray, &mut hit, true) {
+        if let Some(hit) = crate::aim::ray_hit(host, Vector2f { x: xx, y }, Vector2f { x: 0., y: -300. }) {
             return Some(Vector3f {
                 x: hit.x,
                 y: hit.y + 4.,
@@ -131,17 +166,27 @@ fn pick_kind(pool: &[i32; 4], occupied: &[i32], last: i32, roll: usize) -> Optio
     None
 }
 
+pub fn has_fighter(n: usize) -> bool {
+    n < 8 && LEASES.lock()[n].is_some()
+}
+
+/// False while this boss has a fighter out or, for a CPU, while its re-summon wait runs.
+pub unsafe fn can_start(n: usize) -> bool {
+    if n >= 8 || LEASES.lock()[n].is_some() {
+        return false;
+    }
+    let manager = crate::boss_helpers::fighter_manager();
+    let (now, ready) = CLOCK.lock()[n];
+    !(now < ready && !manager.is_null() && crate::boss_helpers::is_operation_cpu_entry(manager, n))
+}
+
 pub unsafe fn start(host: *mut Boma, body: *mut Boma, light: bool) {
     let n = crate::boss_helpers::entry_id(host);
-    if n >= 8 || LEASES.lock()[n].is_some() {
+    if !can_start(n) {
         return;
     }
     let manager = crate::boss_helpers::fighter_manager();
     if manager.is_null() || FighterManager::entry_count(manager) >= 8 {
-        return;
-    }
-    let (now, ready) = CLOCK.lock()[n];
-    if now < ready && crate::boss_helpers::is_operation_cpu_entry(manager, n) {
         return;
     }
     let Some(slot) = [
@@ -207,6 +252,7 @@ pub unsafe fn start(host: *mut Boma, body: *mut Boma, light: bool) {
         ai: 0,
         light,
         native: false,
+        dropped: false,
     });
     ItemModule::throw_item(host, 0., 0., 0., slot, true, 0.);
 
@@ -215,6 +261,153 @@ pub unsafe fn start(host: *mut Boma, body: *mut Boma, light: bool) {
     StatusModule::change_status_request_from_script(item, *ITEM_METAMON_STATUS_KIND_WAIT, false);
     StatusModule::change_status_request_from_script(body, cast_status(light), false);
     crate::boss_log!("[PB][RosterSummon] start entry={n} light={light} kind={kind}");
+}
+/// Game code behind the summon's stalls (13.0.5): the main thread slept until files were in
+/// or out, and destroyed the last summoned fighter with all its weapons in one frame.
+struct NoStall {
+    /// Loads an item's files in the background, once per match: (item files, kind, true).
+    load_item: extern "C" fn(usize, i32, bool),
+    /// The game's own pointer to them, filled in after the plugin loads.
+    item_files: *const *const usize,
+    /// Asks the sound thread to unload a sound bank; true until it has.
+    unload: extern "C" fn(usize) -> bool,
+    destroy: extern "C" fn(u32),
+    fighters: *const *const usize,
+}
+unsafe impl Send for NoStall {}
+unsafe impl Sync for NoStall {}
+
+/// Asks for an item kind's files in the background; false if this game version can't.
+/// Only items the match rules allow are loaded up front.
+pub(crate) unsafe fn preload_item(kind: i32) -> bool {
+    let Some(g) = NO_STALL.get() else { return false };
+    let files = (*g.item_files).as_ref().copied().unwrap_or(0);
+    if files != 0 {
+        (g.load_item)(files, kind, true);
+    }
+    files != 0
+}
+
+/// True while `bank` is ours alone and the sound thread still has it.
+unsafe fn still_unloading(g: &NoStall, bank: usize, generation: i32) -> bool {
+    let (users, live) = (*((bank + 4) as *const i32), *((bank + 0x58) as *const u8) != 0);
+    if !live || *(bank as *const i32) != generation || users != 1 {
+        return false;
+    }
+    if (g.unload)(bank + 8) {
+        return true;
+    }
+    // Asked already: is the sound thread's own object for the bank finished?
+    let sound = *((bank + 0x10) as *const *const *const usize);
+    if sound.is_null() {
+        return false;
+    }
+    let finished: extern "C" fn(*const *const usize) -> bool = std::mem::transmute(*(*sound).add(4));
+    !finished(sound)
+}
+
+/// Gives a sound bank back. A summon reuses the place of the last summoned fighter, and the
+/// game then slept on every bank of that fighter and its weapons. Let those finish later.
+#[skyline::hook(offset = SOUND_BANK_RELEASE)]
+unsafe fn release_bank(handle: *mut (usize, i32)) {
+    if REPLACING.load(Ordering::Acquire) {
+        let (bank, generation) = *handle;
+        let g = NO_STALL.get();
+        if bank != 0 && generation != -1 && g.is_some_and(|g| still_unloading(g, bank, generation)) {
+            UNLOADING.lock().push((bank, generation));
+            *handle = (0, -1);
+            return;
+        }
+    }
+    original!()(handle)
+}
+const SOUND_BANK_RELEASE: usize = 0x3737e70;
+
+/// Every frame, right after the game's own place for destroying a fighter that is replaced.
+unsafe extern "C" fn after_replacing(_: &mut InlineCtx) {
+    REPLACING.store(false, Ordering::Release);
+    let Some(g) = NO_STALL.get() else { return };
+    let mut banks = std::mem::take(&mut *UNLOADING.lock());
+    banks.retain(|&(bank, generation)| {
+        let busy = still_unloading(g, bank, generation);
+        if !busy {
+            release_bank(&mut (bank, generation));
+        }
+        busy
+    });
+    UNLOADING.lock().append(&mut banks);
+    for slot in LEFTOVER.lock().iter_mut() {
+        let Some((id, age)) = slot else { continue };
+        *age += 1;
+        if !clear_weapon(g, *id) || *age > WEAPON_LIMIT {
+            crate::boss_log!("[PB][RosterSummon] cleared {id:x}'s weapons in {age} frames");
+            *slot = None;
+        }
+    }
+}
+/// A weapon still in flight this long after its fighter is left to the game.
+const WEAPON_LIMIT: u32 = 600;
+
+/// A dead fighter keeps its place, and up to 20 weapon objects, until the next summon needs
+/// the place. Destroys one unused weapon the way the game then would; false when none is left.
+unsafe fn clear_weapon(g: &NoStall, id: u32) -> bool {
+    let pool = (*g.fighters).as_ref().copied().unwrap_or(0) as *const usize;
+    let index = (id >> 16 & 0xfff) as usize;
+    if pool.is_null() || index >= *(pool.add(3) as *const u32) as usize {
+        return false;
+    }
+    let fighter = *pool.add(1) + index * 0xf940;
+    if *((fighter + 8) as *const u32) != id || bo::is_active(id) {
+        return false;
+    }
+    let articles = *((*((fighter + 0x20) as *const usize) + 0x98) as *const usize);
+    let weapons = *((articles + 0x240) as *const usize);
+    if weapons == 0 || *((weapons + 0x18) as *const usize) != weapons + 0x20 {
+        return false;
+    }
+    let count = *((weapons + 0x10) as *const u32) as usize;
+    let mut in_use = false;
+    for slot in std::slice::from_raw_parts_mut((weapons + 0x20) as *mut *const *const usize, count.min(64)) {
+        if slot.is_null() {
+            continue;
+        }
+        let functions = **slot;
+        let used: extern "C" fn(*const *const usize) -> bool = std::mem::transmute(*functions.add(26));
+        if used(*slot) {
+            in_use = true;
+            continue;
+        }
+        let weapon_id: extern "C" fn(*const *const usize) -> u32 = std::mem::transmute(*functions.add(6));
+        REPLACING.store(true, Ordering::Release);
+        (g.destroy)(weapon_id(*slot));
+        REPLACING.store(false, Ordering::Release);
+        *slot = std::ptr::null();
+        return true;
+    }
+    in_use
+}
+
+/// Height above its landing point that a puppet drops in from.
+const DROP_HEIGHT: f32 = 60.;
+/// Countdown sound the game plays for a light puppet, and for a dark one or a Ditto copy.
+fn countdown_se(light: bool) -> u64 {
+    if light { 0x1ebe9a26bd } else { 0x1d6a483045 }
+}
+/// The native summon starts its fighter above the stage (Galeem 13.0.5 +0x4704dc,
+/// Dharkon +0x3b528c) in a column of light (`sys_zakomii_in`) with the boss's appear
+/// sound, and the fighter falls in.
+unsafe fn drop_in(child: *mut Boma, body: *mut Boma, light: bool) {
+    let pos = smash::phx::Vector3f {
+        x: PostureModule::pos_x(child),
+        y: PostureModule::pos_y(child) + DROP_HEIGHT,
+        z: 0.,
+    };
+    PostureModule::set_pos(child, &pos);
+    StatusModule::change_status_request_from_script(child, *FIGHTER_STATUS_KIND_FALL, false);
+    let zero = smash::phx::Vector3f { x: 0., y: 0., z: 0. };
+    EffectModule::req(body, smash::phx::Hash40::new_raw(0xe87f9a789), &pos, &zero, 1.0, 0, -1, false, 0);
+    let se = if light { 0x18ccecf813 } else { 0x17ebb84f53 };
+    SoundModule::play_se(body, smash::phx::Hash40::new_raw(se), true, false, false, false, app::enSEType(0));
 }
 /// Native cast motions (180 frames); Galeem's runs 720 frames on Dharkon.
 fn cast_motion(light: bool) -> u64 {
@@ -235,15 +428,23 @@ pub unsafe fn tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
         c[n].0 += 1;
         c[n].0
     };
+    // Otherwise the first summon waits for Ditto's files.
+    if now == 1 && regular() {
+        let _ = preload_item(*ITEM_KIND_METAMON);
+    }
+    remove_stray(n, now);
     let light = app::utility::get_kind(&mut *body) == *ITEM_KIND_KIILA;
     let teleport = if light { *ITEM_KIILA_STATUS_KIND_TELEPORT } else { *ITEM_DARZ_STATUS_KIND_TELEPORT };
     let since = RETURNING.lock()[n];
     if since != 0 {
-        // Stay hidden through the vanish half; the boss should only be seen arriving.
+        // Stay hidden until the appear motion plays: before it (the vanish half, and any
+        // frame between) the parked body shows in its bind pose.
         let st = StatusModule::status_kind(body);
-        let vanishing = st == teleport && MotionModule::motion_kind(body) == TELEPORT_START_MOTION;
+        let motion = MotionModule::motion_kind(body);
+        let vanishing = st == teleport && motion != TELEPORT_END_MOTION;
         let pending = now - since < 3 && st != teleport;
         if dead || now - since > 120 || !(vanishing || pending) {
+            crate::boss_log!("[PB][RosterSummon] back entry={n} status={st} motion={motion:#x} after {} frames", now - since);
             RETURNING.lock()[n] = 0;
             VisibilityModule::set_whole(body, true);
             HitModule::set_whole(body, app::HitStatus(*HIT_STATUS_NORMAL), 0);
@@ -313,6 +514,10 @@ unsafe fn lease_tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
             && app::utility::get_kind(&mut *b) == x.kind
     });
     if let Some(b) = child {
+        if !x.dropped {
+            x.dropped = true;
+            drop_in(b, body, x.light);
+        }
         if x.child == INVALID {
             let cm = crate::boss_helpers::fighter_manager();
             let cn = crate::boss_helpers::entry_id(b);
@@ -379,9 +584,14 @@ unsafe fn lease_tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
             }
         } else {
             WorkModule::set_int(b, left.min(READY_FRAMES) as i32, *FIGHTER_INSTANCE_WORK_ID_INT_SUICIDE_BOMB_READY_FRAME);
+            if left == READY_FRAMES {
+                // A Ditto-loaded fighter cannot play the countdown sound itself (the game's
+                // call gets no handle), so the boss plays it until the fighter is released.
+                SoundModule::play_se(body, smash::phx::Hash40::new_raw(countdown_se(x.light)), true, false, false, false, app::enSEType(0));
+            }
             if left == READY_FRAMES && !x.native {
-                // A plain Ditto copy gets the warning glow and sound made for it
-                // (the calls the native countdown makes, 13.0.5 trace).
+                // A plain Ditto copy gets the warning glow made for it
+                // (the call the native countdown makes, 13.0.5 trace).
                 let zero = smash::phx::Vector3f { x: 0., y: 0., z: 0. };
                 let h = EffectModule::req_follow(
                     b,
@@ -390,7 +600,6 @@ unsafe fn lease_tick(host: *mut Boma, body: *mut Boma, dead: bool) -> bool {
                     &zero, &zero, 1.0, false, 0, 0, 0, 0, 0, false, false,
                 );
                 WorkModule::set_int(b, h as i32, *FIGHTER_INSTANCE_WORK_ID_INT_SUICIDE_BOMB_READY_EFFECT_HANDLE);
-                SoundModule::play_se(b, smash::phx::Hash40::new_raw(0x1d6a483045), true, false, false, false, app::enSEType(0));
             }
         }
     }
@@ -413,6 +622,7 @@ unsafe extern "C" fn load_type(ctx: &mut InlineCtx) {
     if let Some(x) = LEASES.lock().iter_mut().flatten().find(|x| x.child == INVALID) {
         *req.add(0x24) = if x.light { 2 } else { 5 };
         x.native = true;
+        REPLACING.store(true, Ordering::Release);
     }
 }
 unsafe extern "C" fn pick(ctx: &mut InlineCtx) {
@@ -515,6 +725,28 @@ pub unsafe fn install() {
     if base + summon + 4 < end && *((base + summon) as *const u32) == 0x97c00055 {
         let _ = METAMON_LOAD.set(p);
         A64InlineHook((base + load) as _, load_type as _);
+    }
+    let (load_item, release, unload) = (base + 0x160ac80, base + SOUND_BANK_RELEASE, base + 0x39602c0);
+    let (destroy, replaced) = (base + 0x3aeb50, base + 0x672070);
+    if [
+        (load_item, 0xa90167fa_f81a0ffb_u64),
+        (release, 0xa9014ff4_f81d0ff5),
+        (unload, 0xa9014ff4_f81d0ff5),
+        (destroy, 0xa9014ff4_a9bd57f6),
+        (replaced, 0x3902f67f_12800008),
+    ]
+        .iter()
+        .all(|&(at, code)| *(at as *const u64) == code)
+    {
+        let _ = NO_STALL.set(NoStall {
+            load_item: std::mem::transmute(load_item),
+            item_files: (base + 0x52c4498) as _,
+            unload: std::mem::transmute(unload),
+            destroy: std::mem::transmute(destroy),
+            fighters: (base + 0x52b8548) as _,
+        });
+        A64InlineHook(replaced as _, after_replacing as _);
+        skyline::install_hook!(release_bank);
     }
     skyline::install_hook!(route);
     let _ = MODE_BYTE.set(mode_byte);

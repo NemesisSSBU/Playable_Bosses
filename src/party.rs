@@ -68,7 +68,8 @@ unsafe fn factor(entry: usize) -> f32 {
     f
 }
 
-unsafe fn host(entry: usize) -> Option<*mut Boma> {
+/// The entry's fighter (a boss's hidden host).
+pub unsafe fn host(entry: usize) -> Option<*mut Boma> {
     let manager = boss_helpers::fighter_manager();
     if manager.is_null() {
         return None;

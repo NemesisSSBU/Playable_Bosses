@@ -235,6 +235,14 @@ pub fn load_config() -> Config {
 
 pub static CONFIG: Lazy<Config> = Lazy::new(load_config);
 
+/// `BOSS_RESPAWN` for the bosses' own death and respawn code. Training ignores it: every boss
+/// comes back there anyway, as with the option off. With it on, Training revived a CPU boss's
+/// host early and its new boss died at once, over and over (13.0.5, Dec 17).
+pub fn boss_respawn() -> bool {
+    CONFIG.options.boss_respawn.unwrap_or(false)
+        && !unsafe { smash::app::smashball::is_training_mode() }
+}
+
 /// Directory the active `config.toml` was loaded from, resolved once. Sibling
 /// plugin state (such as the persisted boss selection) lives beside it so it
 /// follows whichever mod folder the user actually installed.

@@ -4,6 +4,28 @@ use smash::{
     lib::lua_const::*,
 };
 
+/// Starts the boss's rage, once, when its fighter has taken `rage_hp` damage.
+pub unsafe fn enrage(
+    host: *mut BattleObjectModuleAccessor,
+    body: *mut BattleObjectModuleAccessor,
+    light: bool,
+    rage_hp: f32,
+    angry: &mut bool,
+) -> bool {
+    // A boss starts Sudden Death at a tenth of its HP; that is not a reason to rage.
+    if *angry
+        || DamageModule::damage(host, 0) < rage_hp
+        || crate::boss_helpers::in_sudden_death(crate::boss_helpers::entry_id(host))
+    {
+        return false;
+    }
+    *angry = true;
+    DamageModule::add_damage(host, 1.1, 0);
+    let status = if light { *ITEM_KIILA_STATUS_KIND_CHANGE_ANGRY } else { *ITEM_DARZ_STATUS_KIND_CHANGE_ANGRY };
+    StatusModule::change_status_request_from_script(body, status, true);
+    true
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct RageReturn {
     observed: bool,

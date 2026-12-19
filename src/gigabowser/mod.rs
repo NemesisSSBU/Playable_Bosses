@@ -88,10 +88,45 @@ pub unsafe fn reset_match_state(entry_id: usize) {
     clear_lifecycle(entry);
 }
 
+/// The game gives him no Final Smash of his own: a claimed Smash Ball turns B
+/// on the ground into Bowser Bomb, Whirling Fortress, forward smash.
+unsafe fn final_smash(
+    fighter: &mut L2CFighterCommon,
+    boma: *mut smash::app::BattleObjectModuleAccessor,
+    fighter_manager: *mut smash::app::FighterManager,
+) {
+    let status = StatusModule::status_kind(boma);
+    let down = [
+        *FIGHTER_STATUS_KIND_DEAD,
+        *FIGHTER_STATUS_KIND_REBIRTH,
+        *FIGHTER_STATUS_KIND_STANDBY,
+    ]
+    .contains(&status);
+    let can_act = StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND
+        && WorkModule::is_enable_transition_term(
+            boma,
+            *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_SPECIAL_LW,
+        );
+    crate::final_smash::tick(
+        fighter,
+        ENTRY_ID,
+        boma,
+        boma,
+        can_act,
+        !down && !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID),
+        &[
+            *FIGHTER_STATUS_KIND_SPECIAL_LW,
+            *FIGHTER_STATUS_KIND_SPECIAL_HI,
+            *FIGHTER_STATUS_KIND_ATTACK_S4_START,
+        ],
+    );
+}
+
 extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
     unsafe {
         let lua_state = fighter.lua_state_agent;
         let module_accessor = smash::app::sv_system::battle_object_module_accessor(lua_state);
+        crate::first_host_frame(module_accessor);
         let mut hud = crate::boss_hud::Frame::new(module_accessor);
         let fighter_kind = smash::app::utility::get_kind(module_accessor);
 
@@ -100,6 +135,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
         // the fighter callback in Result mode.
         if fighter_kind == *FIGHTER_KIND_KOOPAG {
             crate::result_camera::observe_native_fighter_result_reference(module_accessor);
+            crate::result_camera::pose_giga_bowser(module_accessor);
         }
 
         // Amiibo Figure Player and Classic staff roll share the same preview
@@ -121,6 +157,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
         // dispatcher. Apply the same post-match/result quarantine before any
         // damage, stock, or rebirth logic can touch a native result object.
         if crate::should_quarantine_boss_frame(module_accessor) {
+            hud.keep();
             crate::finish_boss_transition_cleanup(module_accessor);
             return;
         }
@@ -131,11 +168,27 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
             .min(7);
         if fighter_kind == *FIGHTER_KIND_KOOPAG {
             if !boss_helpers::is_boss_nonbattle_stage(smash::app::stage::get_stage_id()) {
-                if !uses_boss_battle_rules() {
-                    return;
-                }
                 let fighter_manager = boss_helpers::fighter_manager();
                 if fighter_manager.is_null() {
+                    return;
+                }
+                final_smash(fighter, module_accessor, fighter_manager);
+                // The cinematic entry plays Classic's boss entrance, which only Classic's boss
+                // battle ends; otherwise he stays in it, unable to act, for the whole match.
+                if sv_information::is_ready_go()
+                    && StatusModule::status_kind(module_accessor) == *FIGHTER_STATUS_KIND_BOSS_ENTRY
+                {
+                    StatusModule::change_status_request_from_script(
+                        module_accessor,
+                        *FIGHTER_STATUS_KIND_WAIT,
+                        false,
+                    );
+                    crate::boss_log!(
+                        "[PB][GigaBowser] entry={} leaves his boss entrance at GO",
+                        ENTRY_ID
+                    );
+                }
+                if !uses_boss_battle_rules() {
                     return;
                 }
                 FighterManager::set_cursor_whole(fighter_manager, false);
@@ -170,7 +223,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                 }
 
                 let hp = crate::party::hp(ENTRY_ID, CONFIG.options.giga_bowser_hp());
-                hud.observe(module_accessor, Some(hp));
+                // The game wipes the damage of a fighter that lost a stock.
+                let out = status == *FIGHTER_STATUS_KIND_DEAD || status == *FIGHTER_STATUS_KIND_STANDBY;
+                let damage = if out { hp } else { DamageModule::damage(module_accessor, 0) };
+                hud.observe(module_accessor, Some(hp), damage);
                 let lifecycle_blocked = status == *FIGHTER_STATUS_KIND_DEAD
                     || status == *FIGHTER_STATUS_KIND_REBIRTH
                     || status == *FIGHTER_STATUS_KIND_STANDBY;
@@ -323,7 +379,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
 pub fn install() {
     Agent::new("koopag")
-        .on_start(crate::note_retry_host_start)
+        .on_start(crate::note_host_start)
         .on_end(crate::boss_hud::fighter_end)
         .on_line(Main, once_per_fighter_frame)
         .install();

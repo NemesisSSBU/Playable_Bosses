@@ -141,6 +141,7 @@ pub unsafe fn reset_match_state(entry_id: usize) {
     RESULT_SPAWNED = false;
     EXISTS_PUBLIC = false;
     reset_playable_masterhand_controls();
+    crate::wol_pilot::clear(entry);
 }
 
 #[inline(always)]
@@ -441,6 +442,109 @@ unsafe fn acquire_cpu_world_masterhand(
     Some(boss_boma)
 }
 
+/// Kind 422 (World of Light's playable hand) reads Player 1's pad by itself, so another
+/// player's hand would be steered by P1 (a CPU's gets its input from `wol_pilot`). It also
+/// cannot share a match with kind 352: both finalize Master Hand's model when the battle
+/// unloads, and the game crashes on the way to results. So every WOL hand in a match uses
+/// the same kind: 352 once there is a Master Hand, or a human hand other than P1's.
+static mut PLAYER_ITEM_IS_MASTERHAND: bool = false;
+
+unsafe fn match_needs_masterhand_item(fighter_manager: *mut smash::app::FighterManager) -> bool {
+    (0..crate::MAX_FIGHTERS).any(|entry| match selection::entry_loaded_master_hand(entry) {
+        None => false,
+        Some(false) => true,
+        Some(true) => entry != 0 && !boss_helpers::is_operation_cpu_entry(fighter_manager, entry),
+    })
+}
+
+/// A CPU's hand on kind 352 runs the game's Master Hand AI; on kind 422 it has a pilot.
+unsafe fn runs_native_ai(fighter_manager: *mut smash::app::FighterManager, entry: usize) -> bool {
+    PLAYER_ITEM_IS_MASTERHAND && boss_helpers::is_operation_cpu_entry(fighter_manager, entry)
+}
+
+/// The hand for `entry`, and whether it runs the game's own Master Hand AI.
+unsafe fn acquire_world_masterhand(
+    module_accessor: *mut BattleObjectModuleAccessor,
+    fighter_manager: *mut smash::app::FighterManager,
+    entry: usize,
+) -> Option<(*mut BattleObjectModuleAccessor, bool)> {
+    PLAYER_ITEM_IS_MASTERHAND = match_needs_masterhand_item(fighter_manager);
+    let native_ai = runs_native_ai(fighter_manager, entry);
+    let boss_boma = if native_ai {
+        acquire_cpu_world_masterhand(module_accessor, CONFIG.options.boss_difficulty.unwrap_or(10.0))
+    } else {
+        acquire_player_world_masterhand(module_accessor)
+    };
+    boss_boma.map(|boss_boma| (boss_boma, native_ai))
+}
+
+/// The World of Light hand `entry` plays, if any.
+pub(crate) unsafe fn hand(entry: usize) -> Option<*mut BattleObjectModuleAccessor> {
+    boss_helpers::tracked_item_by_kind(&raw const BOSS_ID, entry, player_item_kind()).map(|(_, hand)| hand)
+}
+
+unsafe fn player_item_kind() -> i32 {
+    if PLAYER_ITEM_IS_MASTERHAND {
+        *ITEM_KIND_MASTERHAND
+    } else {
+        *ITEM_KIND_PLAYABLE_MASTERHAND
+    }
+}
+
+/// The plugin, not the item, turns this pilot's input into moves.
+unsafe fn manual_wol_control() -> bool {
+    PLAYER_ITEM_IS_MASTERHAND
+}
+
+unsafe fn wol_status(playable: i32) -> i32 {
+    map_wol_status(playable, PLAYER_ITEM_IS_MASTERHAND)
+}
+
+/// The kind 352 status for a kind 422 status when the human hand runs on kind 352.
+fn map_wol_status(playable: i32, on_masterhand: bool) -> i32 {
+    if !on_masterhand {
+        return playable;
+    }
+    [
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT, *ITEM_MASTERHAND_STATUS_KIND_DEBUG_WAIT),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_MOVE, -1),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN, *ITEM_MASTERHAND_STATUS_KIND_TURN),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM, *ITEM_MASTERHAND_STATUS_KIND_YUBI_BEAM),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START, *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_HOMING, *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_HOMING),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU, *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_END, *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_END),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIPACCHIN_START, *ITEM_MASTERHAND_STATUS_KIND_YUBIPACCHIN_START),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIPACCHIN_END, *ITEM_MASTERHAND_STATUS_KIND_YUBIPACCHIN_END),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_START, *ITEM_MASTERHAND_STATUS_KIND_IRON_BALL_START),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_END, *ITEM_MASTERHAND_STATUS_KIND_IRON_BALL_END),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_START, *ITEM_MASTERHAND_STATUS_KIND_CHAKRAM_START),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_END, *ITEM_MASTERHAND_STATUS_KIND_CHAKRAM_END),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_DRILL_START, *ITEM_MASTERHAND_STATUS_KIND_DRILL_START),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_DRILL_END, *ITEM_MASTERHAND_STATUS_KIND_DRILL_END),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_HIPPATAKU, *ITEM_MASTERHAND_STATUS_KIND_HIPPATAKU),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_HIPPATAKU_HOLD, *ITEM_MASTERHAND_STATUS_KIND_HIPPATAKU_HOLD),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_HOLD, *ITEM_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_HOLD),
+        (*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_END, *ITEM_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_END),
+    ]
+    .iter()
+    .find(|(from, _)| *from == playable)
+    .map_or(playable, |&(_, to)| to)
+}
+
+unsafe fn is_masterhand_ai_wait(status: i32) -> bool {
+    [
+        *ITEM_MASTERHAND_STATUS_KIND_WAIT_CHASE,
+        *ITEM_MASTERHAND_STATUS_KIND_WAIT_FEINT,
+        *ITEM_MASTERHAND_STATUS_KIND_WAIT_TIME,
+        *ITEM_MASTERHAND_STATUS_KIND_COMPOUND_ATTACK_WAIT,
+        *ITEM_MASTERHAND_STATUS_KIND_PH_RANDOM_TIME_WAIT,
+        *ITEM_MASTERHAND_STATUS_KIND_RND_WAIT,
+        *ITEM_MASTERHAND_STATUS_KIND_WAIT_TO_POINT,
+    ]
+    .contains(&status)
+}
+
 #[inline(always)]
 unsafe fn acquire_player_world_masterhand(
     module_accessor: *mut BattleObjectModuleAccessor,
@@ -450,7 +554,7 @@ unsafe fn acquire_player_world_masterhand(
     let boss_boma = boss_helpers::acquire_boss_item(
         module_accessor,
         &raw mut BOSS_ID,
-        *ITEM_KIND_PLAYABLE_MASTERHAND,
+        player_item_kind(),
     );
     log_wol_acquire_trace("after_acquire", Some(boss_boma.is_none()));
     let boss_boma = boss_boma?;
@@ -474,7 +578,7 @@ unsafe fn acquire_player_world_masterhand(
     crate::boss_log!(
         "[PB][WOL_MH][Acquire] mode=player entry={} requested_kind={} tracked_id=0x{:x} boss_kind={} boss_status={} host_scale={:.4}",
         core::ptr::addr_of!(ENTRY_ID).read(),
-        *ITEM_KIND_PLAYABLE_MASTERHAND,
+        player_item_kind(),
         BOSS_ID[ENTRY_ID.min(7)],
         smash::app::utility::get_kind(&mut *boss_boma),
         StatusModule::status_kind(boss_boma),
@@ -486,13 +590,13 @@ unsafe fn acquire_player_world_masterhand(
 #[inline(always)]
 unsafe fn start_world_masterhand_entry(
     boss_boma: *mut BattleObjectModuleAccessor,
-    cpu_entry: bool,
+    native_ai: bool,
 ) {
     if boss_boma.is_null() {
         return;
     }
 
-    if cpu_entry {
+    if native_ai {
         StatusModule::change_status_request_from_script(
             boss_boma,
             *ITEM_STATUS_KIND_FOR_BOSS_START,
@@ -505,7 +609,7 @@ unsafe fn start_world_masterhand_entry(
     // spawn so cold and consecutive rounds begin from the same item state.
     StatusModule::change_status_request_from_script(
         boss_boma,
-        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT,
+        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT),
         true,
     );
     MotionModule::change_motion(
@@ -526,7 +630,7 @@ unsafe fn start_world_masterhand_entry(
 
 #[inline(always)]
 unsafe fn lock_player_world_masterhand_countdown(boss_boma: *mut BattleObjectModuleAccessor) {
-    let wait_status = *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT;
+    let wait_status = wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT);
     let wait_motion = smash::hash40("wait");
     let status = StatusModule::status_kind(boss_boma);
     let motion = MotionModule::motion_kind(boss_boma);
@@ -605,16 +709,7 @@ unsafe fn restore_world_masterhand_after_item_wipe(
     ItemModule::remove_all(module_accessor);
     EXISTS_PUBLIC = true;
     RESULT_SPAWNED = false;
-    let cpu_entry = boss_helpers::is_operation_cpu_entry(fighter_manager, entry);
-    let boss_boma = if cpu_entry {
-        acquire_cpu_world_masterhand(
-            module_accessor,
-            CONFIG.options.boss_difficulty.unwrap_or(10.0),
-        )
-    } else {
-        acquire_player_world_masterhand(module_accessor)
-    };
-    let boss_boma = boss_boma?;
+    let (boss_boma, native_ai) = acquire_world_masterhand(module_accessor, fighter_manager, entry)?;
     WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
     let boss_pos = Vector3f {
         x: PostureModule::pos_x(module_accessor),
@@ -624,10 +719,10 @@ unsafe fn restore_world_masterhand_after_item_wipe(
     PostureModule::set_pos(boss_boma, &boss_pos);
     StatusModule::change_status_request_from_script(
         boss_boma,
-        if cpu_entry {
+        if native_ai {
             *ITEM_MASTERHAND_STATUS_KIND_WAIT_CHASE
         } else {
-            *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT
+            wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT)
         },
         true,
     );
@@ -642,9 +737,9 @@ unsafe fn restore_world_masterhand_after_item_wipe(
         false,
     );
     crate::boss_log!(
-        "[PB][Recover] entry {}: restored WOL Master Hand after item wipe cpu_entry={} tracked_id=0x{:x} tracked_kind={} tracked_status={} host_scale={:.4}",
+        "[PB][Recover] entry {}: restored WOL Master Hand after item wipe native_ai={} tracked_id=0x{:x} tracked_kind={} tracked_status={} host_scale={:.4}",
         entry,
-        cpu_entry,
+        native_ai,
         BOSS_ID[entry],
         smash::app::utility::get_kind(&mut *boss_boma),
         StatusModule::status_kind(boss_boma),
@@ -693,10 +788,10 @@ unsafe fn handle_playable_masterhand_stock_drain(
     if STOP {
         return;
     }
-    if CONFIG.options.boss_respawn.unwrap_or(false) {
+    if crate::config::boss_respawn() {
         StatusModule::change_status_request_from_script(
             module_accessor,
-            *FIGHTER_STATUS_KIND_DEAD,
+            boss_helpers::host_death(module_accessor),
             true,
         );
         STOP = true;
@@ -851,7 +946,7 @@ unsafe fn skip_cpu_world_masterhand_item_throws(
     if boss_boma.is_null() || DEAD || !sv_information::is_ready_go() {
         return;
     }
-    if !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) {
+    if !runs_native_ai(fighter_manager, ENTRY_ID) {
         return;
     }
     if !is_cpu_world_masterhand_item_throw_status(StatusModule::status_kind(boss_boma)) {
@@ -932,7 +1027,7 @@ fn take_pending_entry_anchor(
         || host_status == *FIGHTER_STATUS_KIND_DEMO
         || host_status == *FIGHTER_STATUS_KIND_ENTRY
         || host_status == *FIGHTER_STATUS_KIND_STANDBY
-        || boss_status != *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT
+        || boss_status != unsafe { wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT) }
         || status_changing
     {
         return None;
@@ -1036,18 +1131,14 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             log_wol_acquire_trace("before_init", None);
                             EXISTS_PUBLIC = true;
                             RESULT_SPAWNED = false;
-                            let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
-                            let cpu_entry =
-                                boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID);
-                            let boss_boma = if cpu_entry {
-                                acquire_cpu_world_masterhand(module_accessor, get_boss_intensity)
-                            } else {
-                                acquire_player_world_masterhand(module_accessor)
+                            let Some((boss_boma, native_ai)) =
+                                acquire_world_masterhand(module_accessor, fighter_manager, ENTRY_ID)
+                            else {
+                                return;
                             };
-                            let Some(boss_boma) = boss_boma else { return; };
-                            start_world_masterhand_entry(boss_boma, cpu_entry);
+                            start_world_masterhand_entry(boss_boma, native_ai);
                             // Keep the intro anchor, then finalize after native entry releases the item.
-                            ENTRY_POSITION_PENDING[ENTRY_ID] = !cpu_entry;
+                            ENTRY_POSITION_PENDING[ENTRY_ID] = !native_ai;
                             let range = dead_range(fighter.lua_state_agent);
                             if let Some(anchor) =
                                 wol_masterhand_entry_anchor(range.x, range.y, range.z, range.w)
@@ -1067,7 +1158,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             == *FIGHTER_STATUS_KIND_REBIRTH
                         && StatusModule::status_kind(module_accessor) != *FIGHTER_STATUS_KIND_DEAD
                         && !STOP
-                        && !CONFIG.options.boss_respawn.unwrap_or(false)
+                        && !crate::config::boss_respawn()
                     {
                         StatusModule::change_status_request_from_script(
                             module_accessor,
@@ -1082,7 +1173,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             != *FIGHTER_STATUS_KIND_STANDBY
                         && StatusModule::status_kind(module_accessor) != *FIGHTER_STATUS_KIND_DEAD
                         && STOP
-                        && !CONFIG.options.boss_respawn.unwrap_or(false)
+                        && !crate::config::boss_respawn()
                     {
                         StatusModule::change_status_request_from_script(
                             module_accessor,
@@ -1103,9 +1194,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         && ModelModule::scale(module_accessor) == HIDDEN_HOST_SCALE
                         && StatusModule::status_kind(module_accessor)
                             == *FIGHTER_STATUS_KIND_REBIRTH
+                        && !boss_helpers::hold_for_dying_boss(module_accessor, DEAD && !STOP)
                     {
                         if smash::app::smashball::is_training_mode()
-                            || CONFIG.options.boss_respawn.unwrap_or(false)
+                            || crate::config::boss_respawn()
                         {
                             StatusModule::change_status_request_from_script(
                                 module_accessor,
@@ -1120,22 +1212,18 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             JUMP_START = false;
                             STOP = false;
                             FRESH_CONTROL = false;
-                            let get_boss_intensity = CONFIG.options.boss_difficulty.unwrap_or(10.0);
-                            let cpu_entry =
-                                boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID);
-                            let boss_boma = if cpu_entry {
-                                acquire_cpu_world_masterhand(module_accessor, get_boss_intensity)
-                            } else {
-                                acquire_player_world_masterhand(module_accessor)
+                            let Some((boss_boma, native_ai)) =
+                                acquire_world_masterhand(module_accessor, fighter_manager, ENTRY_ID)
+                            else {
+                                return;
                             };
-                            let Some(boss_boma) = boss_boma else { return; };
-                            start_world_masterhand_entry(boss_boma, cpu_entry);
+                            start_world_masterhand_entry(boss_boma, native_ai);
                             let x = PostureModule::pos_x(module_accessor);
                             let y = PostureModule::pos_y(module_accessor);
                             let z = PostureModule::pos_z(module_accessor);
                             let module_pos = Vector3f { x: x, y: y, z: z };
                             PostureModule::set_pos(boss_boma, &module_pos);
-                            if !cpu_entry {
+                            if !native_ai {
                                 CONTROLLABLE = true;
                             }
                         }
@@ -1198,10 +1286,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 boss_hp,
                                 sub_hp
                             );
-                            DamageModule::add_damage(module_accessor, sub_hp, 0);
+                            // A dead boss's item keeps losing HP; in Stamina that KO'd the waiting host.
+                            if !DEAD {
+                                DamageModule::add_damage(module_accessor, sub_hp, 0);
+                            }
                             WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
                         }
-                        if CONTROLLABLE && ENTRY_ID != 0 {
+                        if CONTROLLABLE && manual_wol_control() {
                             WorkModule::off_flag(
                                 boss_boma,
                                 *ITEM_INSTANCE_WORK_FLAG_AI_SOON_TO_BE_ATTACK,
@@ -1403,17 +1494,15 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         // SETS POWER
 
                         if !CONFIG.options.wol_master_hand_normal.unwrap_or(false) {
-                            if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                                == false
-                            {
+                            if !runs_native_ai(fighter_manager, ENTRY_ID) {
                                 if StatusModule::status_kind(boss_boma)
-                                    != *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START
+                                    != wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START)
                                     && StatusModule::status_kind(boss_boma)
-                                        != *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_HOMING
+                                        != wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_HOMING)
                                     && StatusModule::status_kind(boss_boma)
-                                        != *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU
+                                        != wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU)
                                     && StatusModule::status_kind(boss_boma)
-                                        != *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_END
+                                        != wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_END)
                                 {
                                     AttackModule::set_power_mul(boss_boma, 0.5);
                                     AttackModule::set_power_mul_2nd(boss_boma, 1.0);
@@ -1468,7 +1557,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                         if DEAD == false && sv_information::is_ready_go() == true && !JUMP_START {
                             JUMP_START = true;
-                            if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) {
+                            if runs_native_ai(fighter_manager, ENTRY_ID) {
                                 // ITEM_KIND_MASTERHAND stays in FOR_BOSS_START after Go
                                 // unless we cut the entry animation. Native CPU AI only
                                 // starts from a wait status (WAIT_CHASE), which is why
@@ -1495,7 +1584,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             } else {
                                 StatusModule::change_status_request_from_script(
                                     boss_boma,
-                                    *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT,
+                                    wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT),
                                     true,
                                 );
                                 MotionModule::change_motion(
@@ -1510,12 +1599,17 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 );
                             }
                         }
+                        if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
+                            && !PLAYER_ITEM_IS_MASTERHAND
+                        {
+                            crate::wol_pilot::tick(ENTRY_ID, boss_boma, JUMP_START && !DEAD);
+                        }
                         if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) == false
                             && sv_information::is_ready_go() == true
-                            && ENTRY_ID != 0
+                            && manual_wol_control()
                         {
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM)
                             {
                                 apply_smoothed_playable_masterhand_input(
                                     module_accessor,
@@ -1524,7 +1618,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 );
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN)
                             {
                                 apply_smoothed_playable_masterhand_input(
                                     module_accessor,
@@ -1533,7 +1627,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 );
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIPACCHIN_END
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIPACCHIN_END)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1543,7 +1637,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_HIPPATAKU
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_HIPPATAKU)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1553,7 +1647,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1563,7 +1657,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_END
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_END)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1573,7 +1667,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_END
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_END)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1583,7 +1677,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_DRILL_END
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_DRILL_END)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1593,7 +1687,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_END
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_END)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1603,7 +1697,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_HOMING
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_HOMING)
                             {
                                 apply_smoothed_playable_masterhand_input(
                                     module_accessor,
@@ -1617,13 +1711,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 {
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU),
                                         true,
                                     );
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1641,7 +1735,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_END
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_END)
                             {
                                 if MotionModule::frame(boss_boma)
                                     >= MotionModule::end_frame(boss_boma) - 5.0
@@ -1651,11 +1745,23 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
 
+                            // Kind 352 falls into its own AI waits after an attack: take control back.
+                            if PLAYER_ITEM_IS_MASTERHAND
+                                && !DEAD
+                                && is_masterhand_ai_wait(StatusModule::status_kind(boss_boma))
+                            {
+                                CONTROLLABLE = true;
+                                FRESH_CONTROL = true;
+                            }
                             if FRESH_CONTROL && !DEAD {
                                 FRESH_CONTROL = false;
                                 StatusModule::change_status_request_from_script(
                                     boss_boma,
-                                    *ITEM_STATUS_KIND_WAIT,
+                                    if PLAYER_ITEM_IS_MASTERHAND {
+                                        *ITEM_MASTERHAND_STATUS_KIND_DEBUG_WAIT
+                                    } else {
+                                        *ITEM_STATUS_KIND_WAIT
+                                    },
                                     true,
                                 );
                                 MotionModule::change_motion(
@@ -1673,7 +1779,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             if sv_information::is_ready_go() == true
                                 && (StatusModule::status_kind(boss_boma) == *ITEM_STATUS_KIND_WAIT
                                     || StatusModule::status_kind(boss_boma)
-                                        == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT
+                                        == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT)
                                     || MotionModule::motion_kind(boss_boma)
                                         == smash::hash40("wait"))
                             {
@@ -1684,7 +1790,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             }
 
                             if StatusModule::status_kind(boss_boma)
-                                == *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_MOVE
+                                == wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_MOVE)
                             {
                                 let x = PostureModule::pos_x(boss_boma);
                                 let y = PostureModule::pos_y(boss_boma);
@@ -1708,16 +1814,16 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 CONTROLLABLE,
                                 !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) && !DEAD,
                                 &[
-                                    *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_START,
-                                    *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_START,
-                                    *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM,
+                                    wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_START),
+                                    wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_START),
+                                    wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM),
                                 ],
                             ) {
                                 CONTROLLABLE = false;
                             }
                             if sv_information::is_ready_go() == true
                                 && StatusModule::status_kind(boss_boma)
-                                    != *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN
+                                    != wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN)
                                 && CONTROLLABLE
                                 && !DEAD
                             {
@@ -1733,7 +1839,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         CONTROLLABLE = false;
                                         StatusModule::change_status_request_from_script(
                                             boss_boma,
-                                            *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN,
+                                            wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN),
                                             true,
                                         );
                                     }
@@ -1744,7 +1850,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         CONTROLLABLE = false;
                                         StatusModule::change_status_request_from_script(
                                             boss_boma,
-                                            *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN,
+                                            wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_TURN),
                                             true,
                                         );
                                     }
@@ -1763,7 +1869,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     );
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START),
                                         true,
                                     );
                                 }
@@ -1776,7 +1882,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     CONTROLLER_Y = 0.0;
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIPACCHIN_START,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIPACCHIN_START),
                                         true,
                                     );
                                 }
@@ -1789,7 +1895,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     CONTROLLER_Y = 0.0;
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIPACCHIN_START,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBIPACCHIN_START),
                                         true,
                                     );
                                 }
@@ -1806,7 +1912,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     );
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM),
                                         true,
                                     );
                                 }
@@ -1823,7 +1929,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     );
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_START,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_IRON_BALL_START),
                                         true,
                                     );
                                 }
@@ -1840,7 +1946,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     );
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_START,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_CHAKRAM_START),
                                         true,
                                     );
                                 }
@@ -1853,7 +1959,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     CONTROLLER_Y = 0.0;
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_HOLD,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_HOLD),
                                         true,
                                     );
                                 }
@@ -1866,7 +1972,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     CONTROLLER_Y = 0.0;
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_DRILL_START,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_DRILL_START),
                                         true,
                                     );
                                 }
@@ -1879,7 +1985,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     CONTROLLER_Y = 0.0;
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
-                                        *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_HIPPATAKU_HOLD,
+                                        wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_HIPPATAKU_HOLD),
                                         true,
                                     );
                                 }
@@ -1887,9 +1993,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                     }
 
-                    if !sv_information::is_ready_go()
-                        && !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
-                    {
+                    if !sv_information::is_ready_go() && !runs_native_ai(fighter_manager, ENTRY_ID) {
                         lock_player_world_masterhand_countdown(boss_boma);
                     }
                 }
@@ -1928,6 +2032,24 @@ mod tests {
                 assert_eq!(speed, target);
             }
         }
+    }
+
+    #[test]
+    fn wol_statuses_map_to_master_hand_only_on_its_item() {
+        let beam = *ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_YUBI_BEAM;
+        assert_eq!(super::map_wol_status(beam, false), beam);
+        assert_eq!(
+            super::map_wol_status(beam, true),
+            *ITEM_MASTERHAND_STATUS_KIND_YUBI_BEAM
+        );
+        assert_eq!(
+            super::map_wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_WAIT, true),
+            *ITEM_MASTERHAND_STATUS_KIND_DEBUG_WAIT
+        );
+        assert_eq!(
+            super::map_wol_status(*ITEM_PLAYABLE_MASTERHAND_STATUS_KIND_MOVE, true),
+            -1
+        );
     }
 
     #[test]

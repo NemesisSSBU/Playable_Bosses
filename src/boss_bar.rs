@@ -4,9 +4,9 @@
 //! the 13.0.5 ones are shifted with that project's relocation table.
 use crate::{config::CONFIG, MAX_FIGHTERS};
 use skyline::hooks::{getRegionAddress, A64InlineHook, InlineCtx, Region};
-use smash::app::{lua_bind::{DamageModule, FighterManager, WorkModule}, BattleObjectModuleAccessor as Boma, FighterUtil};
+use smash::app::{lua_bind::{DamageModule, FighterManager, StatusModule, TeamModule, WorkModule}, BattleObjectModuleAccessor as Boma, FighterUtil};
 use smash::lib::lua_const::*;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
 /// Data and late-text addresses, which moved between versions.
@@ -54,15 +54,20 @@ const HUD_UPDATE: usize = 0x13b8600;
 const MANAGER_GATE: usize = 0x134b15c;
 // The bar's setup reads the battle's boss kind into w9 here; it picks the icon.
 const ICON_KIND: usize = 0x138fcc4;
+// Just after it reads the battle's variation into w8: Master Hand or Crazy Hand with 1,
+// and Galeem or Dharkon with 3, get the icon of the pair.
+const ICON_VARIATION: usize = 0x138fcdc;
 // Return address of the battle HUD's own layout show call.
 const HUD_SHOW_RETURN: usize = 0x139e27c;
-const SIGNATURE: [(usize, u32); 6] = [
+const SIGNATURE: [(usize, u32); 8] = [
     (GROW_ENTRIES, 0xd10183ff),
     (HUD_SETUP, 0xd10583ff),
     (HUD_UPDATE, 0xd10283ff),
     (MANAGER_GATE, 0x34006368),
     (ICON_KIND - 4, 0xb9412909),
     (ICON_KIND, 0x51058129),
+    (ICON_VARIATION - 4, 0xb9412d08),
+    (ICON_VARIATION, 0xb8a97949),
 ];
 const NOP: u32 = 0xd503201f;
 
@@ -83,6 +88,10 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 // Item kind of the first row, for the bar's icon.
 static ICON: AtomicI32 = AtomicI32::new(-1);
+// The game's variation for the two rows when they are a pair on one team (see `pair_variation`).
+static PAIR: AtomicU32 = AtomicU32::new(0);
+const HANDS_TOGETHER: u32 = 1;
+const LIGHT_AND_DARK: u32 = 3;
 // The battle HUD's layout, which holds every player's damage card (p1..p8).
 static HUD_LAYOUT: AtomicUsize = AtomicUsize::new(0);
 // Players in this battle, read at the first boss frame (before any summon adds one); -1 until then.
@@ -93,12 +102,17 @@ const MAX_PLAYERS: i32 = 4;
 struct Row {
     entry: usize,
     object: u32,
+    kind: i32,
+    team: u64,
     /// Our entry in the boss manager's list.
     e: usize,
     name: &'static str,
 }
 struct Bar {
+    /// Top bar first.
     rows: Vec<Row>,
+    /// Every boss of this battle, in order of arrival: (entry, kind, team).
+    all: Vec<(usize, i32, u64)>,
     shown: usize,
     /// A boss came back for another stock: the game must set the bar up again.
     restart: bool,
@@ -107,9 +121,12 @@ struct Bar {
     /// Every damage card: (pane, the game's own x, boss card, x to draw it at).
     cards: Vec<(usize, f32, bool, f32)>,
 }
-static BAR: Mutex<Bar> = Mutex::new(Bar { rows: Vec::new(), shown: 0, restart: false, bosses: Vec::new(), cards: Vec::new() });
+static BAR: Mutex<Bar> = Mutex::new(Bar { rows: Vec::new(), all: Vec::new(), shown: 0, restart: false, bosses: Vec::new(), cards: Vec::new() });
 // The boss item each host's HP cap was read from this frame (fighter thread only).
 static mut SEEN: [Option<(u32, usize, i32)>; MAX_FIGHTERS] = [None; MAX_FIGHTERS];
+// The boss item each entry lost to damage (0: none). The host's damage is wiped when it
+// loses the stock, but that item's bar and HP number stay empty until another item takes over.
+static mut EMPTIED: [u32; MAX_FIGHTERS] = [0; MAX_FIGHTERS];
 
 unsafe fn rd<T: Copy>(a: usize) -> T {
     (a as *const T).read_volatile()
@@ -125,39 +142,70 @@ fn at(off: usize) -> usize {
 }
 
 pub(crate) fn seen(entry: usize, object: u32, item: *mut Boma, kind: i32) {
-    if entry < MAX_FIGHTERS && ARMED.load(Relaxed) {
+    if entry < MAX_FIGHTERS {
         unsafe { SEEN[entry] = Some((object, item as usize, kind)) };
     }
+}
+
+/// A new round may reuse an object id.
+pub(crate) unsafe fn reset(entry: usize) {
+    if entry < MAX_FIGHTERS {
+        EMPTIED[entry] = 0;
+    }
+}
+
+fn lasting_damage(emptied: &mut u32, object: u32, damage: f32, cap: f32) -> f32 {
+    if damage >= cap {
+        *emptied = object;
+    }
+    if *emptied == object { cap } else { damage }
 }
 
 pub(crate) fn armed() -> bool {
     ARMED.load(Relaxed)
 }
 
-/// Fighter thread, each frame of a boss host, after its HP cap was looked up.
-pub(crate) unsafe fn observe(host: *mut Boma, entry: usize, cap: Option<f32>) {
-    let Some((object, item, kind)) = (*&raw mut SEEN).get_mut(entry).and_then(Option::take) else { return };
-    let Some(cap) = cap.filter(|c| c.is_finite() && *c > 0.0) else { return };
+/// Fighter thread, each frame of a boss host, after its HP cap was looked up. Returns the
+/// damage its boss has taken, which outlasts the host's when that is wiped (see `EMPTIED`).
+pub(crate) unsafe fn observe(host: *mut Boma, entry: usize, cap: Option<f32>) -> f32 {
+    let damage = DamageModule::damage(host, 0);
+    let Some((object, item, kind)) = (*&raw mut SEEN).get_mut(entry).and_then(Option::take) else { return damage };
+    let Some(cap) = cap.filter(|c| c.is_finite() && *c > 0.0) else { return damage };
+    let damage = lasting_damage(&mut *(&raw mut EMPTIED[entry]), object, damage, cap);
     if !ACTIVE.load(Relaxed) || FighterUtil::is_hp_mode(host) {
-        return;
+        return damage;
     }
     if PLAYERS.load(Relaxed) < 0 {
         let manager = crate::boss_helpers::fighter_manager();
         if manager.is_null() {
-            return;
+            return damage;
         }
         let n = FighterManager::entry_count(manager) as i32;
         crate::boss_log!("[PB][BossBar] {n} player(s); bar {}", if n < MAX_PLAYERS { "on" } else { "off" });
         PLAYERS.store(n, Relaxed);
     }
     if PLAYERS.load(Relaxed) >= MAX_PLAYERS {
-        return;
+        return damage;
     }
     let item = item as *mut Boma;
     let now = WorkModule::get_float(item, *ITEM_INSTANCE_WORK_FLOAT_HP);
-    let max = max_hp(now, cap, DamageModule::damage(host, 0));
+    let max = max_hp(now, cap, damage);
     WorkModule::set_float(item, max, *ITEM_INSTANCE_WORK_FLOAT_HP_MAX);
-    add(entry, object, item as usize - BOMA_IN_ITEM, kind);
+    add(entry, object, item as usize - BOMA_IN_ITEM, kind, TeamModule::team_no(host));
+    damage
+}
+
+/// Two bosses on one team that the game also pits against you together show its icon of
+/// both: Master Hand and Crazy Hand, Galeem and Dharkon. Anything else keeps the first's icon.
+fn pair_variation(rows: &[(i32, u64)], hands: [i32; 2], light_dark: [i32; 2]) -> u32 {
+    let [(a, team_a), (b, team_b)] = rows else { return 0 };
+    let is = |p: [i32; 2]| [*a, *b] == p || [*b, *a] == p;
+    match () {
+        _ if team_a != team_b => 0,
+        _ if is(hands) => HANDS_TOGETHER,
+        _ if is(light_dark) => LIGHT_AND_DARK,
+        _ => 0,
+    }
 }
 
 /// The bar shows the item's HP over its max HP. Item HP stays at 999 as the
@@ -166,8 +214,85 @@ fn max_hp(item_hp: f32, cap: f32, damage: f32) -> f32 {
     item_hp * cap / (cap - damage).clamp(cap * 1e-4, cap)
 }
 
-unsafe fn add(entry: usize, object: u32, item: usize, kind: i32) {
+unsafe fn add(entry: usize, object: u32, item: usize, kind: i32, team: u64) {
     let Ok(mut bar) = BAR.lock() else { return };
+    match bar.all.iter_mut().find(|b| b.0 == entry) {
+        Some(b) => *b = (entry, kind, team),
+        None => bar.all.push((entry, kind, team)),
+    }
+    let chosen = choose(&bar.all);
+    if !chosen.contains(&entry) {
+        return;
+    }
+    if bar.rows.len() >= ROWS && !bar.rows.iter().any(|r| r.entry == entry) {
+        // Both bars are taken, one by a boss that comes second to this one: take it over.
+        let Some(r) = bar.rows.iter_mut().find(|r| !chosen.contains(&r.entry)) else { return };
+        crate::boss_log!("[PB][BossBar] entry {entry} takes entry {}'s bar", r.entry);
+        *r = Row { entry, object: 0, kind, team, e: r.e, name: name(kind) };
+    }
+    list(&mut bar, entry, object, item, kind, team);
+    let rows: Vec<(i32, u64)> = bar.rows.iter().map(|r| (r.kind, r.team)).collect();
+    let pair = pair_variation(&rows, [*ITEM_KIND_MASTERHAND, *ITEM_KIND_CRAZYHAND], [*ITEM_KIND_KIILA, *ITEM_KIND_DARZ]);
+    if PAIR.swap(pair, Relaxed) != pair {
+        crate::boss_log!("[PB][BossBar] pair icon variation {pair}");
+    }
+    arrange(&mut bar, pair);
+}
+
+/// The entries of the two bosses that get a bar. Teammates come first, then the pairs the game
+/// itself pits against you (Galeem and Dharkon, the two hands), then whoever arrived first.
+fn choose(all: &[(usize, i32, u64)]) -> Vec<usize> {
+    let pair = |a: i32, b: i32| {
+        [[*ITEM_KIND_KIILA, *ITEM_KIND_DARZ], [*ITEM_KIND_MASTERHAND, *ITEM_KIND_CRAZYHAND]]
+            .iter()
+            .any(|p| [a, b] == *p || [b, a] == *p)
+    };
+    let pairs = all.iter().enumerate().flat_map(|(i, a)| all[i + 1..].iter().map(move |b| (a, b)));
+    match pairs.min_by_key(|(a, b)| (a.2 != b.2, !pair(a.1, b.1))) {
+        Some((a, b)) => vec![a.0, b.0],
+        None => all.iter().map(|b| b.0).collect(),
+    }
+}
+
+/// Lower is higher on the screen; equal ranks keep their order of arrival.
+fn rank(kind: i32) -> i32 {
+    match kind {
+        k if k == *ITEM_KIND_KIILA => 0,
+        k if k == *ITEM_KIND_MASTERHAND => 1,
+        k if k == *ITEM_KIND_CRAZYHAND => 3,
+        k if k == *ITEM_KIND_DARZ => 4,
+        _ => 2,
+    }
+}
+
+/// Puts the rows, and the game's own boss list, in the order they are drawn.
+unsafe fn arrange(bar: &mut Bar, pair: u32) {
+    bar.rows.sort_by_key(|r| rank(r.kind));
+    if let Some(top) = bar.rows.first() {
+        ICON.store(top.kind, Relaxed);
+    }
+    let [top, bottom] = &bar.rows[..] else { return };
+    // With the hands' pair icon, and only that one, the game draws its list bottom to top.
+    let want = if pair == HANDS_TOGETHER { [bottom.e, top.e] } else { [top.e, bottom.e] };
+    let manager: usize = rd(at(addrs().manager));
+    let data: usize = if manager != 0 { rd(manager + 8) } else { 0 };
+    if data == 0 {
+        return;
+    }
+    let (begin, end): (usize, usize) = (rd(data + 0x110), rd(data + 0x118));
+    // Both listed, the wrong way round: swap the two.
+    if end != begin + 0x20 || [rd::<usize>(begin + 0x10), rd::<usize>(begin)] != want {
+        return;
+    }
+    let (x, y): ([usize; 2], [usize; 2]) = (rd(begin), rd(begin + 0x10));
+    wr(begin, y);
+    wr(begin + 0x10, x);
+    // The game may have read the list already: make it read it again before it shows the bar.
+    crate::boss_log!("[PB][BossBar] bars put in order: {} over {}", top.name.trim_end_matches('\0'), bottom.name.trim_end_matches('\0'));
+    bar.restart = true;
+}
+
+unsafe fn list(bar: &mut Bar, entry: usize, object: u32, item: usize, kind: i32, team: u64) {
     let manager: usize = rd(at(addrs().manager));
     let data: usize = if manager != 0 { rd(manager + 8) } else { 0 };
     if data == 0 {
@@ -176,6 +301,12 @@ unsafe fn add(entry: usize, object: u32, item: usize, kind: i32) {
     let (begin, end): (usize, usize) = (rd(data + 0x110), rd(data + 0x118));
     let listed = |e: usize| (begin..end).step_by(0x10).any(|p| rd::<usize>(p) == e);
     let row = bar.rows.iter().position(|r| r.entry == entry);
+    let live = smash::app::sv_information::is_ready_go();
+    let status = StatusModule::status_kind((item + BOMA_IN_ITEM) as *mut Boma);
+    // A death empties the slots of every boss of that kind: one still fighting goes back in its own.
+    let hole = row
+        .filter(|_| status != *ITEM_STATUS_KIND_DEAD && status != *ITEM_STATUS_KIND_STANDBY)
+        .and_then(|i| std::iter::once(begin + i * 0x10).chain((begin..end).step_by(0x10)).find(|&p| p < end && rd::<usize>(p) == 0));
     match row {
         Some(i) if listed(bar.rows[i].e) => {
             let r = &mut bar.rows[i];
@@ -187,43 +318,29 @@ unsafe fn add(entry: usize, object: u32, item: usize, kind: i32) {
                 wr(r.e + 0x14, kind);
                 wr(r.e + 0x18, 0u8);
                 r.object = object;
-                if i == 0 {
-                    ICON.store(kind, Relaxed);
-                }
+                r.kind = kind;
                 bar.restart |= bar.shown > 0;
             }
         }
-        // The game drops an entry before GO, and when its boss item goes at a KO.
-        Some(i) if bar.shown > 0 && bar.rows[i].object == object => {}
+        // The game drops an entry before GO, and when its boss item goes at a KO. Before GO
+        // it is listed again, even when the bar is already up.
+        Some(i) if hole.is_none() && bar.shown > 0 && bar.rows[i].object == object && live => {}
         _ => {
-            if row.is_none() && bar.rows.len() >= ROWS {
-                return;
-            }
-            let Some(e) = push(data, item, object, kind) else { return };
+            let same = live && hole.is_some() && row.is_some_and(|i| bar.rows[i].object == object);
+            let Some(e) = push(data, hole, item, object, kind) else { return };
             crate::boss_log!("[PB][BossBar] entry {entry} listed for item {object:#x} kind={kind}");
-            let new = Row { entry, object, e, name: name(kind) };
-            if row.unwrap_or(bar.rows.len()) == 0 {
-                ICON.store(kind, Relaxed);
+            // The game frees the entries it drops, so the new one can take another row's old address:
+            // that row is no longer listed either.
+            for r in bar.rows.iter_mut().filter(|r| r.entry != entry && r.e == e) {
+                r.e = 0;
             }
+            let new = Row { entry, object, kind, team, e, name: name(kind) };
             match row {
-                Some(i) => {
-                    // Back into its own slot, so each name stays over its own bar.
-                    let (begin, end): (usize, usize) = (rd(data + 0x110), rd(data + 0x118));
-                    let (a, b) = (begin + i * 0x10, end - 0x10);
-                    if a < b {
-                        let (x, y): ([usize; 2], [usize; 2]) = (rd(a), rd(b));
-                        wr(a, y);
-                        wr(b, x);
-                    }
-                    bar.rows[i] = new;
-                    bar.restart |= bar.shown > 0;
-                }
-                None => {
-                    // A boss that arrives after the bar is up (Dharkon's entrance) needs it set up again.
-                    bar.rows.push(new);
-                    bar.restart |= bar.shown > 0;
-                }
+                Some(i) => bar.rows[i] = new,
+                None => bar.rows.push(new),
             }
+            // A boss that arrives after the bar is up (Dharkon's entrance) needs it set up again.
+            bar.restart |= bar.shown > 0 && !same;
         }
     }
 }
@@ -246,7 +363,7 @@ fn name(kind: i32) -> &'static str {
     .map_or("\0", |(_, n)| n)
 }
 
-unsafe fn push(data: usize, item: usize, object: u32, kind: i32) -> Option<usize> {
+unsafe fn push(data: usize, hole: Option<usize>, item: usize, object: u32, kind: i32) -> Option<usize> {
     let a = addrs();
     let alloc: unsafe extern "C" fn(usize, usize) -> usize = std::mem::transmute(at(a.alloc));
     let block = alloc(0x10, BLOCK_SIZE);
@@ -263,7 +380,10 @@ unsafe fn push(data: usize, item: usize, object: u32, kind: i32) -> Option<usize
     wr(e + 0x14, kind);
     wr(e + 0x18, 0u8);
     let end: usize = rd(data + 0x118);
-    if end != rd::<usize>(data + 0x120) {
+    if let Some(slot) = hole {
+        wr(slot + 8, block);
+        wr(slot, e);
+    } else if end != rd::<usize>(data + 0x120) {
         wr(end, e);
         wr(end + 8, block);
         wr(data + 0x118, end + 0x10);
@@ -298,9 +418,10 @@ unsafe extern "C" fn hud_setup(ctx: &mut InlineCtx) {
     }
     ACTIVE.store(ours, Relaxed);
     if let Ok(mut bar) = BAR.lock() {
-        *bar = Bar { rows: Vec::new(), shown: 0, restart: false, bosses: Vec::new(), cards: Vec::new() };
+        *bar = Bar { rows: Vec::new(), all: Vec::new(), shown: 0, restart: false, bosses: Vec::new(), cards: Vec::new() };
     }
     ICON.store(-1, Relaxed);
+    PAIR.store(0, Relaxed);
     HUD_LAYOUT.store(0, Relaxed);
     PLAYERS.store(-1, Relaxed);
     crate::boss_log!("[PB][BossBar] battle HUD setup, manager={:#x}", rd::<usize>(at(addrs().manager)));
@@ -346,8 +467,10 @@ unsafe extern "C" fn hud_update(_: &mut InlineCtx) {
         return;
     }
     let first: usize = rd(list + 0x110);
+    // With the hands' pair icon the game draws the rows bottom to top.
+    let flip = PAIR.load(Relaxed) == HANDS_TOGETHER && bar.rows.len() == 2;
     for (slot, off) in [0xd0usize, 0xe0].into_iter().enumerate() {
-        let e: usize = rd(first + slot * 0x10);
+        let e: usize = rd(first + if flip { 1 - slot } else { slot } * 0x10);
         let Some(row) = bar.rows.iter().find(|r| r.e == e) else { continue };
         let found: usize = rd(parts + off);
         let text: usize = if found != 0 { rd(found + 0x10) } else { 0 };
@@ -394,8 +517,13 @@ unsafe fn hide_cards(bar: &mut Bar) {
             }
             let pane = find_pane(layout, format!("p{}\0", rd::<u32>(info + 0x41e4) + 1).as_bytes());
             if pane != 0 {
-                let x = old.iter().find(|c| c.0 == pane).map_or(rd::<f32>(pane + 0x30), |c| c.1);
-                bar.cards.push((pane, x, bosses.contains(&entry), x));
+                let before = old.iter().find(|c| c.0 == pane);
+                let boss = bosses.contains(&entry);
+                if before.is_some_and(|c| c.2) && !boss {
+                    // This boss lost its bar to another one: its card comes back.
+                    wr(pane + 0x58, rd::<u8>(pane + 0x58) | 1);
+                }
+                bar.cards.push((pane, before.map_or(rd::<f32>(pane + 0x30), |c| c.1), boss, 0.0));
             }
         }
         let xs: Vec<f32> = bar.cards.iter().map(|c| c.1).collect();
@@ -461,6 +589,13 @@ unsafe extern "C" fn icon_kind(ctx: &mut InlineCtx) {
     }
 }
 
+unsafe extern "C" fn icon_variation(ctx: &mut InlineCtx) {
+    let pair = PAIR.load(Relaxed);
+    if ACTIVE.load(Relaxed) && ICON.load(Relaxed) >= 0 && pair != 0 {
+        ctx.registers[8].set_x(pair as u64);
+    }
+}
+
 unsafe extern "C" fn layout_show(ctx: &mut InlineCtx) {
     if ctx.registers[30].x() as usize == at(HUD_SHOW_RETURN) {
         HUD_LAYOUT.store(ctx.registers[0].x() as usize, Relaxed);
@@ -507,6 +642,7 @@ pub(super) fn install() {
         A64InlineHook((text + HUD_SETUP) as _, hud_setup as _);
         A64InlineHook((text + HUD_UPDATE) as _, hud_update as _);
         A64InlineHook((text + ICON_KIND) as _, icon_kind as _);
+        A64InlineHook((text + ICON_VARIATION) as _, icon_variation as _);
         A64InlineHook((text + a.layout_show) as _, layout_show as _);
         ARMED.store(true, Relaxed);
     }
@@ -514,6 +650,65 @@ pub(super) fn install() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pair_on_one_team_gets_its_own_icon() {
+        let pair = |rows: &[(i32, u64)]| super::pair_variation(rows, [10, 11], [20, 21]);
+        assert_eq!(pair(&[(10, 0), (11, 0)]), super::HANDS_TOGETHER);
+        assert_eq!(pair(&[(11, 1), (10, 1)]), super::HANDS_TOGETHER);
+        assert_eq!(pair(&[(21, 0), (20, 0)]), super::LIGHT_AND_DARK);
+        // Opponents, a lone boss, two of one hand, or a mixed pair keep their own icons.
+        assert_eq!(pair(&[(10, 0), (11, 1)]), 0);
+        assert_eq!(pair(&[(10, 0)]), 0);
+        assert_eq!(pair(&[(10, 0), (10, 0)]), 0);
+        assert_eq!(pair(&[(10, 0), (20, 0)]), 0);
+    }
+
+    #[test]
+    fn teammates_then_natural_pairs_get_the_bars() {
+        let (galeem, dharkon) = (*super::ITEM_KIND_KIILA, *super::ITEM_KIND_DARZ);
+        let (master, crazy) = (*super::ITEM_KIND_MASTERHAND, *super::ITEM_KIND_CRAZYHAND);
+        let (marx, ganon) = (*super::ITEM_KIND_MARX, *super::ITEM_KIND_GANONBOSS);
+        // (entry, kind, team) in order of arrival. Marx first, Galeem and Dharkon on a team.
+        assert_eq!(super::choose(&[(2, marx, 1), (0, galeem, 0), (1, dharkon, 0)]), [0, 1]);
+        assert_eq!(super::choose(&[(2, marx, 1), (0, galeem, 0)]), [2, 0]);
+        // Any two teammates, over Galeem and Dharkon as opponents.
+        assert_eq!(super::choose(&[(0, galeem, 0), (1, dharkon, 1), (2, marx, 1)]), [1, 2]);
+        assert_eq!(super::choose(&[(0, marx, 0), (1, crazy, 1), (2, ganon, 1)]), [1, 2]);
+        // All on one team, or nobody: the natural pair, else the first two.
+        assert_eq!(super::choose(&[(0, marx, 0), (1, crazy, 0), (2, master, 0)]), [1, 2]);
+        assert_eq!(super::choose(&[(0, marx, 0), (1, galeem, 1), (2, dharkon, 2)]), [1, 2]);
+        assert_eq!(super::choose(&[(0, marx, 0), (1, ganon, 1), (2, galeem, 2)]), [0, 1]);
+        assert_eq!(super::choose(&[(2, marx, 1)]), [2]);
+    }
+
+    #[test]
+    fn galeem_is_on_top_and_dharkon_at_the_bottom() {
+        let order = |mut kinds: Vec<i32>| {
+            kinds.sort_by_key(|&k| super::rank(k));
+            kinds
+        };
+        let (galeem, dharkon) = (*super::ITEM_KIND_KIILA, *super::ITEM_KIND_DARZ);
+        let (master, crazy) = (*super::ITEM_KIND_MASTERHAND, *super::ITEM_KIND_CRAZYHAND);
+        let (marx, ganon) = (*super::ITEM_KIND_MARX, *super::ITEM_KIND_GANONBOSS);
+        assert_eq!(order(vec![dharkon, galeem]), [galeem, dharkon]);
+        assert_eq!(order(vec![dharkon, marx]), [marx, dharkon]);
+        assert_eq!(order(vec![marx, galeem]), [galeem, marx]);
+        assert_eq!(order(vec![crazy, master]), [master, crazy]);
+        // Everyone else in order of arrival.
+        assert_eq!(order(vec![marx, ganon]), [marx, ganon]);
+        assert_eq!(order(vec![ganon, marx]), [ganon, marx]);
+    }
+
+    #[test]
+    fn a_lost_boss_keeps_an_empty_bar() {
+        let mut emptied = 0;
+        let mut d = |object, damage| super::lasting_damage(&mut emptied, object, damage, 400.0);
+        assert_eq!(d(7, 100.0), 100.0);
+        assert_eq!(d(7, 410.0), 400.0);
+        assert_eq!(d(7, 0.0), 400.0); // the stock is gone, the same item is still on screen
+        assert_eq!(d(8, 0.0), 0.0); // the next stock's item
+    }
+
     #[test]
     fn bar_fraction_is_remaining_hp_over_cap() {
         let frac = |cap: f32, damage: f32| 999.0 / super::max_hp(999.0, cap, damage);

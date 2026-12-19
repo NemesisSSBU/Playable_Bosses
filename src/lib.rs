@@ -14,6 +14,8 @@ mod amiibo_preview;
 mod boss_helpers;
 mod boss_bar;
 mod boss_intro;
+mod boss_finish;
+mod entry_sound;
 mod boss_hud;
 mod boss_runtime;
 mod boss_summon;
@@ -36,6 +38,7 @@ mod light_dark;
 mod roster_summon;
 mod rage_return;
 mod training_menu;
+mod wol_pilot;
 mod playable_masterhand;
 mod rathalos;
 mod result_camera;
@@ -69,6 +72,8 @@ static mut BOSS_LIFECYCLE_PHASE: [u8; 8] = [0; 8];
 static mut BOSS_LIFECYCLE_LAST_SIGNATURE: [u64; 8] = [u64::MAX; 8];
 static mut LAST_STARTED_BOSS_STAGE_BY_ENTRY: [i32; MAX_FIGHTERS] = [i32::MIN; MAX_FIGHTERS];
 static mut STARTED_RETRY_HOST: [Option<u32>; MAX_FIGHTERS] = [None; MAX_FIGHTERS];
+/// The fight opened with its host in REBIRTH, and it is still there.
+static mut REVIVED_AT_GO: [bool; MAX_FIGHTERS] = [false; MAX_FIGHTERS];
 static mut CLASSIC_CLEAR_CAMERA_ANCHORS: [ClassicClearCameraAnchor; MAX_FIGHTERS] =
     [ClassicClearCameraAnchor::EMPTY; MAX_FIGHTERS];
 
@@ -327,20 +332,44 @@ fn should_reset_boss_runtime_for_new_round(
     stale_result_state || fighter_load_boundary
 }
 
-unsafe extern "C" fn note_retry_host_start(fighter: &mut L2CFighterCommon) {
-    let host = fighter.module_accessor;
-    if !host.is_null() {
-        let entry = boss_helpers::entry_id(host);
-        if entry < MAX_FIGHTERS {
-            // Record the native host start, never create or inspect battle items here.
-            boss_hud::start_entry(entry, (*host).battle_object_id);
-            party::reset(entry);
-            final_smash::reset(entry);
-            light_dark::reset(entry);
-            STARTED_RETRY_HOST[entry] =
-                POST_MATCH_TRACKING_INVALIDATED[entry].then_some((*host).battle_object_id);
-        }
+/// Hosts that started and have not run a frame yet, one bit per object slot.
+static STARTED_HOSTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+unsafe fn host_bit(host: *mut smash::app::BattleObjectModuleAccessor) -> u64 {
+    1 << ((*host).battle_object_id >> 16 & 63)
+}
+
+unsafe extern "C" fn note_host_start(fighter: &mut L2CFighterCommon) {
+    if !fighter.module_accessor.is_null() {
+        STARTED_HOSTS.fetch_or(host_bit(fighter.module_accessor), core::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// Clears the last match's state on a host's first frame: at `on_start` the engine has not
+/// filled in the entry id yet, and it reads 0 for every fighter.
+unsafe fn first_host_frame(host: *mut smash::app::BattleObjectModuleAccessor) {
+    if host.is_null() {
+        return;
+    }
+    let bit = host_bit(host);
+    if STARTED_HOSTS.fetch_and(!bit, core::sync::atomic::Ordering::Relaxed) & bit == 0 {
+        return;
+    }
+    let entry = boss_helpers::entry_id(host);
+    // Record the native host start, never create or inspect battle items here.
+    boss_hud::start_entry(entry, (*host).battle_object_id);
+    party::reset(entry);
+    final_smash::reset(entry);
+    light_dark::reset(entry);
+    boss_helpers::forget_death(entry);
+    boss_bar::reset(entry);
+    STARTED_RETRY_HOST[entry] =
+        POST_MATCH_TRACKING_INVALIDATED[entry].then_some((*host).battle_object_id);
+}
+
+/// A revival that starts on the fight's first frame is no lost stock; it counts until it ends.
+const fn opens_in_revival(reviving: bool, first_go_frame: bool, already: bool) -> bool {
+    reviving && (first_go_frame || already)
 }
 
 fn take_retry_host_start(pending: &mut Option<u32>, host_id: u32, clear: bool) -> bool {
@@ -413,50 +442,30 @@ unsafe fn reset_stale_match_generation_if_new_round(
     let suppressed_entry_boundary =
         entry_status && selection::is_boss_selection_suppressed(module_accessor);
 
-    // Spirit "Replay" reuses the scene: it never enters result mode, so
-    // RESULT_MODE_SEEN stays false and the next battle's host is never seen in
-    // ENTRY. Hardware showed it sitting in FIGHTER_STATUS_KIND_WAIT (0x0) with
-    // ready_go=false, result_mode=false and the previous match's latches still
-    // set, which left `transition_phase=post_match_pre_result` and blocked
-    // acquisition with `transition_quarantine` until Ready-Go cleared it.
-    //
-    // Accept that boundary, but only once the finished match's own teardown has
-    // completed (POST_MATCH_TRACKING_INVALIDATED) and the host has been settled
-    // in that idle status for several consecutive frames. The genuine
-    // finished-match window is a brief transition heading into results, so it
-    // cannot hold this state; a real result scene sets result_mode first and is
-    // excluded by the caller's guard above.
-    let idle_pre_match = fighter_status == *FIGHTER_STATUS_KIND_WAIT
-        && POST_MATCH_TRACKING_INVALIDATED[entry]
-        && !RESULT_MODE_SEEN[entry];
-    if idle_pre_match {
-        NEW_ROUND_IDLE_FRAMES[entry] = NEW_ROUND_IDLE_FRAMES[entry].saturating_add(1);
-    } else {
-        NEW_ROUND_IDLE_FRAMES[entry] = 0;
-    }
-    // Results-screen Retry can start its new host after teardown, in WAIT or FALL.
+    // Results-screen Retry reuses the scene and starts a new host after teardown, in WAIT or FALL;
+    // Classic's Continue starts it in DEMO. Only a new host counts: the winner's old one can stand
+    // in WAIT too, until the results.
     let retry_countdown = !ready_go && POST_MATCH_TRACKING_INVALIDATED[entry]
         && !RESULT_MODE_SEEN[entry]
-        && (fighter_status == *FIGHTER_STATUS_KIND_WAIT || fighter_status == *FIGHTER_STATUS_KIND_FALL)
+        && (fighter_status == *FIGHTER_STATUS_KIND_WAIT
+            || fighter_status == *FIGHTER_STATUS_KIND_FALL
+            || fighter_status == *FIGHTER_STATUS_KIND_DEMO)
         && last_started_stage == stage_id
         && stage_id != boss_helpers::STAGE_ID_RESULT
         && !boss_helpers::is_boss_nonbattle_stage(stage_id);
     let fresh_retry_idle = take_retry_host_start(&mut STARTED_RETRY_HOST[entry], host_id, retry_countdown);
-    let replay_boundary = fresh_retry_idle
-        || (idle_pre_match && NEW_ROUND_IDLE_FRAMES[entry] >= NEW_ROUND_IDLE_FRAMES_REQUIRED);
 
     if !is_verified_new_round_boundary(
         stale_result_state || pause_retry_wait,
         entry_status,
         rebirth_after_result,
-        replay_boundary || pause_retry_wait,
+        fresh_retry_idle || pause_retry_wait,
         suppressed_entry_boundary,
         stage_transition_after_teardown,
         fighter_load_boundary,
     ) {
         return false;
     }
-    NEW_ROUND_IDLE_FRAMES[entry] = 0;
     STARTED_RETRY_HOST[entry] = None;
     let reset_reason = if fighter_load_boundary {
         "verified_fighter_load"
@@ -468,12 +477,11 @@ unsafe fn reset_stale_match_generation_if_new_round(
         "classic_stage_transition"
     } else if pause_retry_wait {
         "pause_retry_fresh_wait"
-    } else if fresh_retry_idle {
-        "retry_host_start"
     } else {
-        "replay_idle_pre_match"
+        "retry_host_start"
     };
     clear_classic_clear_camera_anchor(entry, reset_reason);
+    boss_helpers::start_round(entry, module_accessor, fresh_retry_idle);
 
     let previous_phase = lifecycle_phase_name(BOSS_LIFECYCLE_PHASE[entry]);
     let reset_runtime =
@@ -899,6 +907,7 @@ unsafe fn update_result_transition_state(
     } else {
         // Read-only, latched once per entry: proves which candidate supplies the
         // battle selector when a restored selection fails to take over (#89).
+        selection::follow_squad_turn(module_accessor);
         selection::log_selector_authority(module_accessor);
         selection::selected_css_boss_selector_id(module_accessor).unwrap_or(0)
     };
@@ -1209,13 +1218,6 @@ pub unsafe fn boss_lifecycle_generation(entry_id: usize) -> u32 {
 }
 
 static mut EARLY_TAKEOVER_LAST_SIGNATURE: [u64; MAX_FIGHTERS] = [u64::MAX; MAX_FIGHTERS];
-/// Consecutive qualifying frames observed for the Spirit-Replay new-round
-/// boundary. Bounded, plugin-owned, no engine reads.
-static mut NEW_ROUND_IDLE_FRAMES: [u8; MAX_FIGHTERS] = [0; MAX_FIGHTERS];
-/// Frames of settled pre-Ready-Go idle required before the replay boundary is
-/// accepted. Long enough that the finished match's own transition cannot be
-/// mistaken for it, short enough that acquisition still precedes Ready-Go.
-const NEW_ROUND_IDLE_FRAMES_REQUIRED: u8 = 6;
 
 /// MINIMUM-SAFE pre-Ready-Go trace.
 ///
@@ -1581,6 +1583,7 @@ unsafe fn log_mario_ready_go_dispatch_enter(
 extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
     unsafe {
         let module_accessor = fighter.module_accessor;
+        first_host_frame(module_accessor);
         let mut hud = boss_hud::Frame::new(module_accessor);
         // Roulette needs the native fighter's landing, item-get and shooting motions.
         if boss_helpers::is_spirit_capture_status(StatusModule::status_kind(module_accessor)) {
@@ -1628,7 +1631,19 @@ extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
             return;
         }
 
+        // Classic's Continue opens the fight by reviving the host as if it had lost a stock, and the
+        // boss modules end a revived host. Drop it in like in any other round before they see it.
+        let entry = boss_helpers::entry_id(module_accessor).min(MAX_FIGHTERS - 1);
+        REVIVED_AT_GO[entry] = opens_in_revival(
+            StatusModule::status_kind(module_accessor) == *FIGHTER_STATUS_KIND_REBIRTH,
+            smash::app::sv_information::is_ready_go() && !BOSS_HAD_READY_GO[entry],
+            REVIVED_AT_GO[entry],
+        );
         let transition_phase = update_result_transition_state(module_accessor);
+        if REVIVED_AT_GO[entry] && selection::selected_css_boss_selector_id(module_accessor).is_some() {
+            StatusModule::change_status_request_from_script(module_accessor, *FIGHTER_STATUS_KIND_FALL, true);
+            return;
+        }
         // State-transition-only; the per-frame `EarlyTakeoverProbe` breadcrumbs
         // are removed now that the boundary is understood. Still lifecycle-safe:
         // four caller-local primitives, no battle-object/FighterInformation/
@@ -1671,16 +1686,21 @@ extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
             rathalos::frame(fighter);
             galleom::frame(fighter);
             ganon::frame(fighter);
+            boss_intro::quiet_entries();
+            boss_helpers::insist_on_death(entry);
             // Human bosses took any Smash Ball above; a CPU boss's charge is
             // dropped so its hidden Mario never runs Mario Finale.
             if boss_helpers::is_hidden_host(module_accessor) {
                 WorkModule::off_flag(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLAG_FINAL);
+                boss_helpers::return_shared_stock(module_accessor);
             }
             hud.observe_mario(module_accessor, stage_id);
             ai_diagnostics::log_item_host(module_accessor);
             ai_diagnostics::log_fighter_control_state(module_accessor);
             suppress_hidden_host_result_audio(module_accessor);
             capture_classic_clear_camera_anchor(module_accessor);
+        } else {
+            hud.keep();
         }
 
         maintain_classic_clear_camera_anchor(module_accessor, transition_phase);
@@ -4076,6 +4096,7 @@ fn ui_db_reservations(
 pub fn main() {
     let cfg = &*CONFIG;
     let opts = &cfg.options;
+    amiibo_preview::install();
     amiibo_preview::install_nro_trace();
     let condensed_css = opts.condense_bosses_into_single_slot();
     let custom_css = opts.custom_css.unwrap_or(false);
@@ -4134,7 +4155,7 @@ pub fn main() {
     }
 
     Agent::new("mario")
-        .on_start(note_retry_host_start)
+        .on_start(note_host_start)
         .on_end(boss_hud::fighter_end)
         .on_line(Main, mario_boss_dispatch_frame)
         .install();
@@ -4146,13 +4167,18 @@ pub fn main() {
     boss_hud::install();
     boss_bar::install();
     boss_intro::install();
+    boss_finish::install();
+    entry_sound::install();
     mob_smash::install();
     unsafe { roster_summon::install() };
+    unsafe { light_dark::install() };
     unsafe { training_menu::install() };
     amiibo::install_fought_record_fix();
 
     mastercrazy::install();
     aim::install();
+    result_camera::install();
+    wol_pilot::install();
     // Always install the koopag agent. Amiibo preview scale and result-camera
     // observation live here. Boss-battle rules (no knockback, HP KO,
     // BOSS_RESPAWN) are gated per-frame by GIGA_BOWSER_NORMAL so an amiibo
@@ -4226,6 +4252,15 @@ mod classic_clear_camera_tests {
         assert!(!super::take_retry_host_start(&mut pending, 0x10000, true));
         assert!(super::take_retry_host_start(&mut pending, 0, true));
         assert!(!super::take_retry_host_start(&mut pending, 0, true));
+    }
+
+    #[test]
+    fn only_a_revival_that_opens_the_fight_is_dropped_in() {
+        let opens = super::opens_in_revival;
+        assert!(opens(true, true, false)); // Classic's Continue, first frame
+        assert!(opens(true, false, true)); // and until the revival ends
+        assert!(!opens(false, true, true));
+        assert!(!opens(true, false, false)); // a stock lost later in the fight
     }
 
     #[test]
@@ -4634,7 +4669,6 @@ mod chara_db_callback_tests {
 #[cfg(test)]
 mod condensed_css_tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     #[test]
     fn galleom_large_panel_uses_its_own_native_texture() {
@@ -4841,86 +4875,6 @@ mod condensed_css_tests {
             1,
             "{path} must appear exactly once in the install manifest"
         );
-    }
-
-    fn msbt_label_group(label: &str, group_count: u32) -> u32 {
-        label.bytes().fold(0u32, |hash, byte| {
-            hash.wrapping_mul(0x492).wrapping_add(u32::from(byte))
-        }) % group_count
-    }
-
-    fn parse_msbt_label_indices(data: &[u8]) -> BTreeMap<String, u32> {
-        assert_eq!(&data[..8], b"MsgStdBn");
-        assert_eq!(&data[8..10], b"\xff\xfe", "test archive must be LE");
-        assert_eq!(read_le_u32(data, 0x12) as usize, data.len());
-
-        let section_count = usize::from(read_le_u16(data, 0x0e));
-        let mut section_offset = 0x20usize;
-        for _ in 0..section_count {
-            let section_size = read_le_u32(data, section_offset + 4) as usize;
-            if &data[section_offset..section_offset + 4] == b"LBL1" {
-                let payload_offset = section_offset + 0x10;
-                let group_count = read_le_u32(data, payload_offset);
-                let mut labels = BTreeMap::new();
-                for group in 0..group_count {
-                    let group_entry = payload_offset + 4 + group as usize * 8;
-                    let label_count = read_le_u32(data, group_entry);
-                    let mut cursor = payload_offset + read_le_u32(data, group_entry + 4) as usize;
-                    for _ in 0..label_count {
-                        let label_length = usize::from(data[cursor]);
-                        cursor += 1;
-                        let label = std::str::from_utf8(&data[cursor..cursor + label_length])
-                            .unwrap()
-                            .to_owned();
-                        cursor += label_length;
-                        let text_index = read_le_u32(data, cursor);
-                        cursor += 4;
-                        assert_eq!(
-                            msbt_label_group(&label, group_count),
-                            group,
-                            "MSBT label is stored in the wrong hash group: {label}"
-                        );
-                        assert!(labels.insert(label, text_index).is_none());
-                    }
-                }
-                return labels;
-            }
-            section_offset = (section_offset + 0x10 + section_size + 0x0f) & !0x0f;
-        }
-
-        panic!("msg_name.msbt has no LBL1 section");
-    }
-
-    fn parse_msbt_texts(data: &[u8]) -> Vec<String> {
-        let section_count = usize::from(read_le_u16(data, 0x0e));
-        let mut section_offset = 0x20usize;
-        for _ in 0..section_count {
-            let section_size = read_le_u32(data, section_offset + 4) as usize;
-            if &data[section_offset..section_offset + 4] == b"TXT2" {
-                let payload_offset = section_offset + 0x10;
-                let text_count = read_le_u32(data, payload_offset) as usize;
-                return (0..text_count)
-                    .map(|index| {
-                        let relative_offset =
-                            read_le_u32(data, payload_offset + 4 + index * 4) as usize;
-                        let mut cursor = payload_offset + relative_offset;
-                        let mut utf16 = Vec::new();
-                        loop {
-                            let code_unit = read_le_u16(data, cursor);
-                            cursor += 2;
-                            if code_unit == 0 {
-                                break;
-                            }
-                            utf16.push(code_unit);
-                        }
-                        String::from_utf16(&utf16).expect("invalid UTF-16 in msg_name.msbt")
-                    })
-                    .collect();
-            }
-            section_offset = (section_offset + 0x10 + section_size + 0x0f) & !0x0f;
-        }
-
-        panic!("msg_name.msbt has no TXT2 section");
     }
 
     fn css_visibility_row(
@@ -5741,24 +5695,20 @@ mod condensed_css_tests {
         }
     }
 
+    /// Boss names ship as an ARCropolis patch, never a whole msg_name.msbt: a whole file
+    /// loses to another mod's msg_name and replaces every language with English.
     #[test]
-    fn supplied_name_archive_is_structurally_valid() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let data = std::fs::read(root.join("Bosses/ui/message/msg_name.msbt"))
-            .expect("missing supplied msg_name.msbt");
-        let labels = parse_msbt_label_indices(&data);
-        let texts = parse_msbt_texts(&data);
-
-        assert!(!labels.is_empty());
-        assert!(!texts.is_empty());
-        for text_index in labels.values() {
-            assert!(usize::try_from(*text_index).unwrap() < texts.len());
-        }
-        for prefix in ["nam_chr0", "nam_chr1", "nam_chr2", "nam_chr3"] {
-            assert!(
-                labels.contains_key(&format!("{prefix}_00_masterhand")),
-                "missing baseline Master Hand label for {prefix}"
-            );
+    fn supplied_names_are_a_patch_with_every_boss() {
+        let messages = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Bosses/ui/message");
+        assert!(!messages.join("msg_name.msbt").exists());
+        let patch = std::fs::read_to_string(messages.join("msg_name.xmsbt"))
+            .expect("missing supplied msg_name.xmsbt");
+        assert_eq!(patch.matches("<entry ").count(), patch.matches("</entry>").count());
+        for name in ["darz", "kiila", "dracula", "masterhand", "mewtwo_masterhand", "crazyhand"] {
+            for prefix in ["nam_chr0", "nam_chr3"] {
+                let label = format!("label=\"{prefix}_00_{name}\"");
+                assert!(patch.contains(&label), "missing {label}");
+            }
         }
     }
 
