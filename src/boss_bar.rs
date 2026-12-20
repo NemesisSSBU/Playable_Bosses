@@ -510,12 +510,14 @@ unsafe fn hide_cards(bar: &mut Bar) {
         let bosses: Vec<usize> = bar.rows.iter().map(|r| r.entry).collect();
         let old = std::mem::take(&mut bar.cards);
         for entry in 0..8 {
-            // Fighter entry: its card number at +0x41e4, whether it has one at +0x41e8.
+            // Fighter entry: whether it has a card at +0x41e8. Its card is its place among the
+            // fighters present, as the game numbers them: an empty slot before it takes none.
             let info: usize = rd(manager + 0x20 + entry * 8);
             if info == 0 || rd::<u8>(info + 0x41e8) == 0 {
                 continue;
             }
-            let pane = find_pane(layout, format!("p{}\0", rd::<u32>(info + 0x41e4) + 1).as_bytes());
+            let card = FighterManager::get_entry_no(holder as *mut _, smash::app::FighterEntryID(entry as i32));
+            let pane = find_pane(layout, format!("p{}\0", card + 1).as_bytes());
             if pane != 0 {
                 let before = old.iter().find(|c| c.0 == pane);
                 let boss = bosses.contains(&entry);

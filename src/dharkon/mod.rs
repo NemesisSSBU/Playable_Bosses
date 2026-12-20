@@ -1059,7 +1059,15 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         // FIXES SPAWN
 
                         if DEAD == false {
-                            if JUMP_START == false {
+                            // A new item is still held on its first frame, and that status resets
+                            // the turn below. In Training and on every respawn Dharkon reaches this
+                            // on that frame and stayed side-on, so wait for the item's own status.
+                            if JUMP_START == false
+                                && (boss_boma.is_null()
+                                    || !boss_helpers::is_generic_held_item_status(
+                                        StatusModule::status_kind(boss_boma),
+                                    ))
+                            {
                                 JUMP_START = true;
                                 CONTROLLABLE = false;
                                 DamageModule::heal(module_accessor, -999.0, 0);

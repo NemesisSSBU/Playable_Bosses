@@ -162,7 +162,13 @@ is excluded from tests. A successful build does not validate the hook in game.
 
 For 13.0.5 on the Smashline 1.x setup, use [Smashline 1.6.8](https://github.com/HDR-Development/smashline/releases/tag/v1.6.8)
 and [ARCropolis 4.0.9](https://github.com/Raytwo/ARCropolis/releases/tag/v4.0.9).
-With the same Playable Bosses build, WOL Master Hand reached 570 KOs in All-Star
-Smash after relaunching the game in Ryujinx on 1.6.8; a repeat launch on 1.6.7
-crashed mid-fight. This comparison is not a Switch hardware verification.
+Smashline 2.0.0 and later need [ozone](https://github.com/WuBoytH/ozone/releases/latest),
+which replaces Skyline; without it Smashline 2.0.1 closes the game at startup,
+with or without Playable Bosses. All-Star Smash used to close after a few
+hundred fighters on both 1.6.x and 2.0.x: Smashline walks the loaded-module
+list without a lock while All-Star unloads fighters on another thread. The
+plugin now lets those walks get past a module before it is unmapped
+(`module_unload.rs`). In Ryujinx WOL Master Hand reached 636 KOs on ozone 1.1.3
+with Smashline 2.0.1, and 562 on Skyline with 1.6.8, with no fault, where
+it had closed at 124 and 216. This is not a Switch hardware verification.
 Keep the previously working runtime plugins for 13.0.4.

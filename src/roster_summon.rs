@@ -166,6 +166,73 @@ fn pick_kind(pool: &[i32; 4], occupied: &[i32], last: i32, roll: usize) -> Optio
     None
 }
 
+/// Per boss entry: a Ditto thrown for an entrance stand-in, and the fighter kind it releases (see `pick`).
+static STAND_INS: Mutex<[(u32, i32); 8]> = Mutex::new([(INVALID, 0); 8]);
+
+/// A Ditto can bring in a stand-in fighter now: regular Smash, hooks in, a free entry.
+pub(crate) unsafe fn stand_in_room() -> bool {
+    let manager = crate::boss_helpers::fighter_manager();
+    CPU_SITE.get().is_some() && regular() && !manager.is_null() && FighterManager::entry_count(manager) < 8
+}
+
+/// Drops a hidden Ditto at `host`'s feet that releases a `kind` fighter, for an entrance with a
+/// second fighter in it. Needs Ditto's files in (`preload_item`). Returns the Ditto's object id.
+pub(crate) unsafe fn throw_stand_in(host: *mut Boma, kind: i32) -> Option<u32> {
+    let n = crate::boss_helpers::entry_id(host);
+    if n >= 8 || !stand_in_room() {
+        return None;
+    }
+    let slot = [*FIGHTER_HAVE_ITEM_WORK_MAIN, *FIGHTER_HAVE_ITEM_WORK_TEMPORARY]
+        .into_iter()
+        .find(|&s| !ItemModule::is_have_item(host, s))?;
+    ItemModule::have_item(host, app::ItemKind(*ITEM_KIND_METAMON), 0, slot, false, false);
+    let id = ItemModule::get_have_item_id(host, slot) as u32;
+    let item = obj(id).filter(|&i| app::utility::get_kind(&mut *i) == *ITEM_KIND_METAMON)?;
+    STAND_INS.lock()[n] = (id, kind);
+    ItemModule::throw_item(host, 0., 0., 0., slot, true, 0.);
+    let pos = smash::phx::Vector3f { x: PostureModule::pos_x(host), y: PostureModule::pos_y(host), z: 0. };
+    PostureModule::set_pos(item, &pos);
+    StatusModule::change_status_request_from_script(item, *ITEM_METAMON_STATUS_KIND_WAIT, false);
+    VisibilityModule::set_whole(item, false);
+    crate::boss_log!("[PB][RosterSummon] stand-in Ditto {id:x} for entry={n} kind={kind}");
+    Some(id)
+}
+
+/// The fighter a stand-in Ditto has released, once it is out. Keeps the Ditto unseen meanwhile.
+pub(crate) unsafe fn stand_in_fighter(item: u32, kind: i32) -> Option<*mut Boma> {
+    let i = obj(item).filter(|&i| app::utility::get_kind(&mut *i) == *ITEM_KIND_METAMON)?;
+    VisibilityModule::set_whole(i, false);
+    let b = obj(TeamModule::team_owner_id(i) as u32)?;
+    (app::utility::get_category(&mut *b) == *BATTLE_OBJECT_CATEGORY_FIGHTER
+        && WorkModule::is_flag(b, *FIGHTER_INSTANCE_WORK_ID_FLAG_METAMON)
+        && app::utility::get_kind(&mut *b) == kind)
+        .then_some(b)
+}
+
+/// Takes entry `n`'s stand-in away: its fighter's entry, as a finished summon's, and the Ditto if still out.
+pub(crate) unsafe fn remove_stand_in(n: usize, fighter: Option<u32>) {
+    if n >= 8 {
+        return;
+    }
+    let (item, _) = std::mem::replace(&mut STAND_INS.lock()[n], (INVALID, 0));
+    if let Some((b, fighter)) = fighter.and_then(|id| Some((obj(id)?, id))) {
+        let slot = crate::boss_helpers::entry_id(b);
+        crate::boss_log!("[PB][RosterSummon] stand-in {fighter:x} (entry {slot}) leaves; puppet {}", slot < 8 && crate::mob_smash::is_puppet(slot));
+        crate::mob_smash::remove_puppet(slot);
+    }
+    if let Some(i) = obj(item).filter(|&i| StatusModule::status_kind(i) != *ITEM_STATUS_KIND_LOST) {
+        let manager = crate::boss_helpers::item_manager();
+        if !manager.is_null() {
+            ItemManager::remove_item_from_id(manager, (*i).battle_object_id);
+        }
+    }
+}
+
+/// A new battle: no stand-in Ditto is out.
+pub(crate) fn forget_stand_ins() {
+    *STAND_INS.lock() = [(INVALID, 0); 8];
+}
+
 pub fn has_fighter(n: usize) -> bool {
     n < 8 && LEASES.lock()[n].is_some()
 }
@@ -623,6 +690,9 @@ unsafe extern "C" fn load_type(ctx: &mut InlineCtx) {
         *req.add(0x24) = if x.light { 2 } else { 5 };
         x.native = true;
         REPLACING.store(true, Ordering::Release);
+    } else if STAND_INS.lock().iter().any(|&(id, _)| id != INVALID) {
+        // Giga Bowser's Bowser looks like himself, not like a purple Ditto copy.
+        *req.add(0x24) = 0;
     }
 }
 unsafe extern "C" fn pick(ctx: &mut InlineCtx) {
@@ -632,6 +702,9 @@ unsafe extern "C" fn pick(ctx: &mut InlineCtx) {
             ctx.registers[22].set_w(x.kind as u32);
             return;
         }
+    }
+    if let Some(&(_, kind)) = STAND_INS.lock().iter().find(|&&(id, _)| obj(id) == Some(item)) {
+        ctx.registers[22].set_w(kind as u32);
     }
 }
 #[skyline::hook(offset=*CPU_SITE.get().unwrap())]

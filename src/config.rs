@@ -22,6 +22,8 @@ pub struct Options {
     pub full_stun_duration: Option<bool>,
     #[serde(rename = "GIGA_BOWSER_NORMAL")]
     pub giga_bowser_normal: Option<bool>,
+    #[serde(rename = "GIGA_BOWSER_FAST")]
+    pub giga_bowser_fast: Option<bool>,
     #[serde(rename = "WOL_MASTER_HAND_NORMAL")]
     pub wol_master_hand_normal: Option<bool>,
     #[serde(rename = "CUSTOM_CSS")]

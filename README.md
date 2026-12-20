@@ -31,7 +31,11 @@ Every value above can be changed in config.toml (the `*_HP` and `*_RAGE_HP` sett
 
 **Boss stacking:** several players can pick the same boss, up to 8 copies, all in the boss's one skin (two Crazy Hands, four Galeems, and so on). Each copy has its own HP, moves and bar. Set `BOSS_STACKING = false` in config.toml to allow one copy of each boss again. The condensed BOSSES slot is unchanged; Giga Bowser already has 8 skins.
 
-**Cinematic boss entry:** the match waits while every boss plays its whole entrance at full speed, with the game's own boss-battle entrance camera, as when you face that boss in World of Light or Classic Mode. Then the fight starts at once, with no Ready or 3-2-1-GO, like the game's own boss battles. With several bosses the camera follows the one with the longest entrance left, and the match waits for all of them to finish. Master Hand and Crazy Hand on the same team enter together, framed by the game's own two-hand entrance camera. Galeem and Dharkon on the same team play the game's own joint entrance together; the game's pair camera for it isn't loaded in a normal match, so the normal battle camera frames the pair. Giga Bowser plays his Classic mode boss entrance, with either `GIGA_BOWSER_NORMAL` setting. Galeem or Dharkon alone still enter at GO, and a match with no boss keeps the normal countdown. Modes that run their own countdown, such as the game's own boss battles, are left alone. Game version 13.0.5 only (on other versions it turns itself off). Set `CINEMATIC_BOSS_ENTRY = false` in config.toml for a quick entrance and the normal Ready/GO.
+**Giga Bowser skins:** playable Giga Bowser wears his own costume slots, `c120` to `c127` (color 1 is `c120`, color 8 is `c127`). Bowser's Final Smash keeps `c00` to `c07`, so a skin for one no longer changes the other. Put skins for playable Giga Bowser in `fighter/koopag/model/body/c120` and so on, and skins for Bowser's Final Smash in `c00` to `c07` as before. Skins made for 3.2.0 or older sit in `c00` to `c07`: move them up by 120 to keep them on playable Giga Bowser. Giga Bowser in Classic Mode and spirit battles wears the new slots too. Portraits keep their usual names (`chara_*_koopag_00` to `_07`). His taunts now have sound: Bowser's voice, lower. On the results screen he stands on the floor and roars once when he wins, instead of floating with the camera.
+
+**Giga Bowser fast moves:** Giga Bowser keeps the slow pace of a boss: his jab hits on frame 25 and his smash attacks on frames 33 to 58. Set `GIGA_BOWSER_FAST = true` in config.toml and his attacks, specials and landings play twice as fast, with the same moves, damage and reach. His air up special (Whirling Fortress) then climbs about 80 instead of 47, and steers sideways as before. The ground up special and the jump and fall of his side special keep their own pace, so the side special carries foes as far as before.
+
+**Cinematic boss entry:** the match waits while every boss plays its whole entrance at full speed, with the game's own boss-battle entrance camera, as when you face that boss in World of Light or Classic Mode. Then the fight starts at once, with no Ready or 3-2-1-GO, like the game's own boss battles. With several bosses the camera follows the one with the longest entrance left, and the match waits for all of them to finish. Master Hand and Crazy Hand on the same team enter together, framed by the game's own two-hand entrance camera. Galeem and Dharkon on the same team play the game's own joint entrance together, framed by the game's own pair camera from its first shot: the two wait, unseen, until that camera is on screen (a few seconds into the match), then start together. Giga Bowser plays his Classic mode boss entrance, with either `GIGA_BOWSER_NORMAL` setting, framed by the battle camera where he stands (Classic's camera for it only fits Classic's arena). As in Classic, Bowser comes in first, crouches in the lightning and turns into Giga Bowser: a stand-in Bowser that leaves as Giga Bowser appears. In a match with all 8 fighters there is no room for him, and Giga Bowser enters alone. Galeem or Dharkon alone still enter at GO, and a match with no boss keeps the normal countdown. Modes that run their own countdown, such as the game's own boss battles, are left alone. Game version 13.0.5 only (on other versions it turns itself off). Set `CINEMATIC_BOSS_ENTRY = false` in config.toml for a quick entrance and the normal Ready/GO.
 
 ## Boss Controls
 Pick a boss on the character select screen and play it like a fighter. The stick moves the boss (flying bosses fly, Ganon, Galleom and Rathalos walk). "Up + A" means a tilt in that direction, "Up + B" a special.
@@ -254,7 +258,7 @@ A CPU boss's strength follows its CPU level on the character select screen (leve
 Make sure you have a modded Switch or emulator, atmosphere, and ARCropolis.
 
 ## Requirements
-[ARCropolis](https://github.com/Raytwo/ARCropolis/releases)
+[ARCropolis](https://github.com/Raytwo/ARCropolis/releases) (3.1.0 or newer: it loads the mod's `plugin.nro` from the `Bosses` folder)
 
 [Skyline](https://github.com/skyline-dev/skyline/releases)
 
@@ -264,6 +268,7 @@ Make sure you have a modded Switch or emulator, atmosphere, and ARCropolis.
 
 (FOR NEWEST VERSION, 2.0.0 AND AFTER):
 [SMASHLINE 2.0](https://github.com/HDR-Development/smashline)
+Tested with Smashline release 1.6.8 on Skyline, and with Smashline 2.0.1 on [ozone](https://github.com/WuBoytH/ozone/releases/latest) 1.1.3. Smashline releases 2.0.0 and later need ozone, which replaces Skyline; without it the game closes at startup.
 
 (FOR OLDER VERSIONS, BEFORE OR EQUAL TO MOD VERSION 1.1.7):
 [ACMD Hook](https://github.com/ultimate-research/acmd_hook/releases)
@@ -276,7 +281,7 @@ Make sure you have a modded Switch or emulator. Install Atmosphere, Skyline, NRO
 
 *Step 2*
 
-- Drag and drop the unpacked files ("atmosphere" and "ultimate") into the root of your Switch SD card
+- Drag and drop the unpacked "ultimate" folder into the root of your Switch SD card. The plugin is `ultimate/mods/Bosses/plugin.nro`, so ARCropolis loads it with the mod.
 
 *Step 3*
 
@@ -286,9 +291,11 @@ Go to the requirements section and install ARCropolis, Skyline, NRO Hook, and Sm
 
 - Start the game and you should be good to go!
 ```
+**Updating from 3.2.0 or older:** delete `atmosphere/contents/01006A800016E000/romfs/skyline/plugins/libcomp_boss.nro` from your SD card. Older releases put the plugin there. If both copies are found, the game says so at startup and neither copy runs.
+
 ## Warning
 
-This mod is NOT compatible with a mod that changes the announcers voice of a character since this could create conflicting audio files (edit the audio file that comes with this mod if you have a seperate announcer voice file).
+This mod no longer ships its own copies of the character select layouts, the CSS icon arrangement or the announcer files. It adds what it needs to whichever version is loaded, so custom CSS, 91+ slot and announcer mods work alongside it without ARCropolis conflicts.
 
 This mod is NOT compatible in a multiplayer environment unless the other player(s) also have this mod installed.
 

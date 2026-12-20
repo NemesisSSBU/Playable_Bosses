@@ -32,6 +32,9 @@ FULL_STUN_DURATION = false
 # false = Giga Bowser is a boss: no knockback, one life, the HP below.
 # true = Giga Bowser plays like a normal fighter (knockback and stocks).
 GIGA_BOWSER_NORMAL = false
+# true = Giga Bowser's attacks, specials and landings play twice as fast (same moves and damage),
+# and his up special in the air climbs much higher. false = his own boss pace.
+GIGA_BOWSER_FAST = false
 # World of Light Master Hand deals his full World of Light damage. false = reduced damage.
 WOL_MASTER_HAND_NORMAL = true
 # Strength of player-controlled bosses, 0.0 to 10.0 (like Classic Mode intensity).

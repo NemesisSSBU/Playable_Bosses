@@ -4,9 +4,11 @@ use smash::app::lua_bind::*;
 use smash::app::sv_information;
 use smash::app::FighterUtil;
 use smash::lib::lua_const::*;
-use smash::lua2cpp::L2CFighterCommon;
-use smash::phx::Vector3f;
-use smashline::{Agent, Main};
+use skyline::hooks::{getRegionAddress, Region};
+use smash::app::sv_animcmd;
+use smash::lua2cpp::{L2CAgentBase, L2CFighterCommon};
+use smash::phx::{Hash40, Vector3f};
+use smashline::{Agent, Main, Priority};
 
 /// Giga Bowser is built by the native amiibo viewer at full fighter size,
 /// which overfills the preview frame. Half scale is the preview-only size.
@@ -86,6 +88,95 @@ pub unsafe fn reset_match_state(entry_id: usize) {
     }
     ENTRY_ID = entry_id.min(7);
     clear_lifecycle(entry);
+}
+
+/// `GIGA_BOWSER_FAST`: how much faster his moves play. His own pace is a boss's: his jab hits on
+/// frame 25 and his smash attacks on frames 33 to 58. A hair over 2, so the round rates his moves
+/// set themselves are never mistaken for one set here.
+const FAST_RATE: f32 = 2.0001;
+/// `GIGA_BOWSER_FAST`: the climb his air up special starts with. The game's own 2.3 slows by 0.055
+/// a frame, which climbs about 47 (his jump is about 50); this climbs about 80.
+const FAST_UP_SPECIAL_LIFT: f32 = 3.0;
+
+/// His attacks, specials and landings (a plain one holds him about 21 frames); he has no grab. Not
+/// his up special, which needs its time to climb, or the jump and fall of his side special, whose
+/// distance comes from their length.
+fn is_fast_move(status: i32) -> bool {
+    [
+        *FIGHTER_STATUS_KIND_LANDING,
+        *FIGHTER_STATUS_KIND_LANDING_LIGHT,
+        *FIGHTER_STATUS_KIND_ATTACK,
+        *FIGHTER_STATUS_KIND_ATTACK_DASH,
+        *FIGHTER_STATUS_KIND_ATTACK_S3,
+        *FIGHTER_STATUS_KIND_ATTACK_HI3,
+        *FIGHTER_STATUS_KIND_ATTACK_LW3,
+        *FIGHTER_STATUS_KIND_ATTACK_S4_START,
+        *FIGHTER_STATUS_KIND_ATTACK_S4,
+        *FIGHTER_STATUS_KIND_ATTACK_HI4_START,
+        *FIGHTER_STATUS_KIND_ATTACK_HI4,
+        *FIGHTER_STATUS_KIND_ATTACK_LW4_START,
+        *FIGHTER_STATUS_KIND_ATTACK_LW4,
+        *FIGHTER_STATUS_KIND_ATTACK_AIR,
+        *FIGHTER_STATUS_KIND_LANDING_ATTACK_AIR,
+        *FIGHTER_STATUS_KIND_LANDING_FALL_SPECIAL,
+        *FIGHTER_STATUS_KIND_CLIFF_ATTACK,
+        *FIGHTER_STATUS_KIND_DOWN_STAND_ATTACK,
+        *FIGHTER_STATUS_KIND_SPECIAL_N,
+        *FIGHTER_STATUS_KIND_SPECIAL_S,
+        *FIGHTER_STATUS_KIND_SPECIAL_LW,
+        *FIGHTER_KOOPA_STATUS_KIND_SPECIAL_LW_G,
+        *FIGHTER_KOOPA_STATUS_KIND_SPECIAL_LW_A,
+        *FIGHTER_KOOPA_STATUS_KIND_SPECIAL_LW_L,
+        *FIGHTER_KOOPA_STATUS_KIND_SPECIAL_S_SQUAT,
+        *FIGHTER_KOOPA_STATUS_KIND_SPECIAL_S_LANDING,
+    ]
+    .contains(&status)
+}
+
+/// The motion rate to set this frame, if any, and what to keep: (the rate set here, the move's own).
+fn fast_rate(fast_move: bool, rate: f32, (ours, own): (f32, f32)) -> (Option<f32>, (f32, f32)) {
+    if fast_move {
+        // A new move, or the move changed its own speed.
+        if rate != ours {
+            return (Some(rate * FAST_RATE), (rate * FAST_RATE, rate));
+        }
+        (None, (ours, own))
+    } else if ours != 0.0 && rate == ours {
+        // He left the move without a new motion: back to its own speed.
+        (Some(own), (0.0, 0.0))
+    } else {
+        (None, (0.0, 0.0))
+    }
+}
+
+/// `GIGA_BOWSER_FAST`, once a frame: his moves at FAST_RATE times their speed, and his air up
+/// special climbing from FAST_UP_SPECIAL_LIFT, slowing as the game's own does.
+unsafe fn fast_moves(boma: *mut smash::app::BattleObjectModuleAccessor, entry: usize) {
+    static mut RATE: [(f32, f32); 8] = [(0.0, 0.0); 8];
+    static mut LIFT: [Option<f32>; 8] = [None; 8];
+    let status = StatusModule::status_kind(boma);
+    let (set, keep) = fast_rate(is_fast_move(status), MotionModule::rate(boma), RATE[entry]);
+    RATE[entry] = keep;
+    if let Some(rate) = set {
+        MotionModule::set_rate(boma, rate);
+    }
+    if status != *FIGHTER_KOOPA_STATUS_KIND_SPECIAL_HI_A {
+        LIFT[entry] = None;
+        return;
+    }
+    let gravity = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_GRAVITY);
+    let speed = KineticEnergy::get_speed_y(gravity as *mut smash::app::KineticEnergy);
+    let slowing = WorkModule::get_param_float(
+        boma,
+        smash::hash40("param_special_hi"),
+        smash::hash40("special_hi_ar_ay"),
+    );
+    let lift = LIFT[entry].map_or(FAST_UP_SPECIAL_LIFT, |lift| lift - slowing);
+    LIFT[entry] = Some(lift);
+    // The game's speed wins while it is higher (out of a jump), and once the climb is over.
+    if lift > 0.0 && lift > speed {
+        FighterKineticEnergyGravity::set_speed(gravity as *mut smash::app::FighterKineticEnergyGravity, lift);
+    }
 }
 
 /// The game gives him no Final Smash of his own: a claimed Smash Ball turns B
@@ -173,6 +264,20 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                     return;
                 }
                 final_smash(fighter, module_accessor, fighter_manager);
+                if CONFIG.options.giga_bowser_fast.unwrap_or(false) {
+                    fast_moves(module_accessor, ENTRY_ID);
+                }
+                // His ground Whirling Fortress stops at the end of the floor. A pass-through
+                // platform is short for him (he even starts a match on one), so there it carries
+                // on past the end, into the air spin.
+                if StatusModule::status_kind(module_accessor) == *FIGHTER_KOOPA_STATUS_KIND_SPECIAL_HI_G
+                    && GroundModule::is_passable_ground(module_accessor)
+                {
+                    GroundModule::correct(
+                        module_accessor,
+                        smash::app::GroundCorrectKind(*GROUND_CORRECT_KIND_GROUND),
+                    );
+                }
                 // The cinematic entry plays Classic's boss entrance, which only Classic's boss
                 // battle ends; otherwise he stays in it, unable to act, for the whole match.
                 if sv_information::is_ready_go()
@@ -377,18 +482,161 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
     }
 }
 
+/// Giga Bowser as a fighter wears costume slots c120 to c127, which Bosses/config.json makes as
+/// copies of c00 to c07. Bowser's Final Smash keeps c00 to c07, so a skin for one leaves the other
+/// alone.
+pub const OWN_SLOTS: u8 = 120;
+
+/// The game's fighter set-up: x0 is the record a fighter is made from, its fighter kind (i8) at
+/// +8 and its costume at +0x19. The same code in 13.0.4 and 13.0.5.
+const FIGHTER_SETUP: usize = 0x66dcf0;
+const FIGHTER_SETUP_CODE: [u32; 8] = [
+    0xd10143ff, 0xa90257f6, 0xa9034ff4, 0xa9047bfd, 0x910103fd, 0xaa0003f4, 0x39c02000, 0xaa0103f3,
+];
+
+/// The game's portrait path (x0 tagged ui_chara hash, w1 color, w2 image kind). The battle HUD
+/// asks it by costume, so slots c120 to c127 come back to colors 0 to 7 and their portraits.
+fn portrait_path() -> Option<usize> {
+    match *crate::selection::TITLE_VERSION {
+        (13, 0, 5) => Some(0x3238a70),
+        // UI code sits 0x5b0 lower in 13.0.4.
+        (13, 0, 4) => Some(0x32384c0),
+        _ => None,
+    }
+}
+const PORTRAIT_PATH_CODE: [u32; 8] = [
+    0xd106c3ff, 0xa91667fc, 0xa9175ff8, 0xa91857f6, 0xa9194ff4, 0xa91a7bfd, 0x910683fd, 0xaa0003f4,
+];
+
+const UI_CHARA_KOOPAG: u64 = smash::hash40("ui_chara_koopag");
+
+fn own_slot(kind: i32, costume: u8) -> Option<u8> {
+    (kind == *FIGHTER_KIND_KOOPAG && costume < 8).then(|| costume + OWN_SLOTS)
+}
+
+/// The records fighters are made from (FIGHTER_SETUP's x0), one per entry (13.0.5).
+const SETUP_RECORDS: usize = 0x52c5730;
+const SETUP_RECORD_SIZE: usize = 0x260;
+
+/// A Ditto's fighter is made from a copy of its thrower's record, and Bowser has no c120 (the game
+/// then reads a file that never loads). While a Ditto brings in his intro's Bowser (boss_intro),
+/// Giga Bowser's record keeps the same color in Bowser's slots: Some(true) if it changed,
+/// None if this entry's record is not his. `lend = false` puts his own back.
+pub(crate) unsafe fn lend_bowser_color(entry: usize, lend: bool) -> Option<bool> {
+    if entry >= 8 || *crate::selection::TITLE_VERSION != (13, 0, 5) {
+        return None;
+    }
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    let record = (text + SETUP_RECORDS + entry * SETUP_RECORD_SIZE) as *mut u8;
+    if *record.add(8) as i8 as i32 != *FIGHTER_KIND_KOOPAG {
+        return None;
+    }
+    let lent = lent_color(*record.add(0x19), lend);
+    if let Some(c) = lent {
+        *record.add(0x19) = c;
+    }
+    Some(lent.is_some())
+}
+
+fn lent_color(color: u8, lend: bool) -> Option<u8> {
+    match lend {
+        true => (OWN_SLOTS..OWN_SLOTS + 8).contains(&color).then(|| color - OWN_SLOTS),
+        false => (color < 8).then(|| color + OWN_SLOTS),
+    }
+}
+
+fn portrait_color(ui_chara: u64, color: u32) -> Option<u32> {
+    let own = OWN_SLOTS as u32..OWN_SLOTS as u32 + 8;
+    (ui_chara & 0xFF_FFFF_FFFF == UI_CHARA_KOOPAG && own.contains(&color))
+        .then(|| color - OWN_SLOTS as u32)
+}
+
+#[skyline::hook(offset = FIGHTER_SETUP, inline)]
+unsafe fn wear_own_slot(ctx: &skyline::hooks::InlineCtx) {
+    let record = ctx.registers[0].x() as *mut u8;
+    if let Some(slot) = own_slot(*record.add(8) as i8 as i32, *record.add(0x19)) {
+        *record.add(0x19) = slot;
+    }
+}
+
+#[skyline::hook(offset = portrait_path().expect("checked by install"), inline)]
+unsafe fn own_slot_portrait(ctx: &mut skyline::hooks::InlineCtx) {
+    if let Some(color) = portrait_color(ctx.registers[0].x(), ctx.registers[1].w()) {
+        ctx.registers[1].set_w(color);
+    }
+}
+
+/// Giga Bowser has no voice clips of his own; his slots carry Bowser's voice bank (config.json),
+/// played lower.
+const VOICE_PITCH: f32 = 0.8;
+
+/// Smashline links its own copy of skyline_smash; both agents are the same game object.
+unsafe fn agent(agent: &mut smashline::L2CAgentBase) -> &mut L2CAgentBase {
+    &mut *(agent as *mut smashline::L2CAgentBase as *mut L2CAgentBase)
+}
+
+unsafe fn voice(agent: &mut L2CAgentBase, sound: &str) {
+    if smash_script::macros::is_excute(agent) {
+        smash_script::macros::PLAY_SE_REMAIN(agent, Hash40::new(sound));
+        SoundModule::set_se_pitch_ratio(agent.module_accessor, Hash40::new(sound), VOICE_PITCH);
+    }
+}
+
+unsafe extern "C" fn sound_appeal_hi(script: &mut smashline::L2CAgentBase) {
+    let agent = agent(script);
+    // The breath and rumble of his roar.
+    sv_animcmd::frame(agent.lua_state_agent, 45.0);
+    voice(agent, "vc_koopa_attack07");
+}
+
+unsafe extern "C" fn sound_appeal_s(script: &mut smashline::L2CAgentBase) {
+    let agent = agent(script);
+    // Three of the five puffs from his head.
+    for at in [33.0, 72.0, 109.0] {
+        sv_animcmd::frame(agent.lua_state_agent, at);
+        voice(agent, "vc_koopa_appeal02");
+    }
+}
+
+unsafe extern "C" fn sound_appeal_lw(script: &mut smashline::L2CAgentBase) {
+    let agent = agent(script);
+    // The fist-raised lunge at the foe, frames 64 to 90.
+    sv_animcmd::frame(agent.lua_state_agent, 63.0);
+    voice(agent, "vc_koopa_attack06");
+}
+
 pub fn install() {
     Agent::new("koopag")
         .on_start(crate::note_host_start)
         .on_end(crate::boss_hud::fighter_end)
         .on_line(Main, once_per_fighter_frame)
+        .acmd("sound_appealhir", sound_appeal_hi, Priority::Low)
+        .acmd("sound_appealhil", sound_appeal_hi, Priority::Low)
+        .acmd("sound_appealsr", sound_appeal_s, Priority::Low)
+        .acmd("sound_appealsl", sound_appeal_s, Priority::Low)
+        .acmd("sound_appeallwr", sound_appeal_lw, Priority::Low)
+        .acmd("sound_appeallwl", sound_appeal_lw, Priority::Low)
         .install();
+
+    let matches = |offset: usize, code: &[u32]| unsafe {
+        let at = (getRegionAddress(Region::Text) as usize + offset) as *const u32;
+        code.iter().enumerate().all(|(i, &word)| at.add(i).read() == word)
+    };
+    if !matches(FIGHTER_SETUP, &FIGHTER_SETUP_CODE) {
+        println!("[PB][GigaBowser] fighter set-up code differs; own costume slots off");
+        return;
+    }
+    skyline::install_hook!(wear_own_slot);
+    match portrait_path() {
+        Some(at) if matches(at, &PORTRAIT_PATH_CODE) => { skyline::install_hook!(own_slot_portrait); }
+        _ => println!("[PB][GigaBowser] portrait path code differs; HUD portraits by costume"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        giga_bowser_uses_boss_battle_rules, should_latch_respawn_death,
+        fast_rate, giga_bowser_uses_boss_battle_rules, should_latch_respawn_death, FAST_RATE,
         should_request_boss_hp_death, should_reset_respawn_lifecycle,
     };
 
@@ -406,6 +654,21 @@ mod tests {
             assert!(!super::STOP[0]);
             super::clear_lifecycle(1);
         }
+    }
+
+    #[test]
+    fn fast_moves_double_each_rate_the_move_sets_and_undo_it_when_he_leaves() {
+        // A move at its own speed, then slowed by its script to 0.5, then back to 1.0.
+        let (set, kept) = fast_rate(true, 1.0, (0.0, 0.0));
+        assert_eq!(set, Some(FAST_RATE));
+        assert_eq!(fast_rate(true, FAST_RATE, kept), (None, kept));
+        let (set, kept) = fast_rate(true, 0.5, kept);
+        assert_eq!(set, Some(0.5 * FAST_RATE));
+        let (set, kept) = fast_rate(true, 1.0, kept);
+        assert_eq!(set, Some(FAST_RATE));
+        // Out of the move: a new motion keeps its own rate; the same motion goes back to its own.
+        assert_eq!(fast_rate(false, 1.0, kept), (None, (0.0, 0.0)));
+        assert_eq!(fast_rate(false, FAST_RATE, kept), (Some(1.0), (0.0, 0.0)));
     }
 
     #[test]
@@ -443,5 +706,27 @@ mod tests {
         assert!(should_reset_respawn_lifecycle(true, true));
         assert!(!should_reset_respawn_lifecycle(false, true));
         assert!(!should_reset_respawn_lifecycle(true, false));
+    }
+
+    #[test]
+    fn giga_bowser_colors_wear_his_own_slots_and_keep_their_portraits() {
+        use super::{own_slot, portrait_color, OWN_SLOTS, UI_CHARA_KOOPAG};
+        use smash::lib::lua_const::*;
+        let koopag = *FIGHTER_KIND_KOOPAG;
+        for color in 0..8u8 {
+            let slot = own_slot(koopag, color).unwrap();
+            assert_eq!(slot, OWN_SLOTS + color);
+            // Tagged hash, as the game passes it.
+            assert_eq!(portrait_color(0xc1005d << 40 | UI_CHARA_KOOPAG, slot as u32), Some(color as u32));
+            assert_eq!(portrait_color(UI_CHARA_KOOPAG, color as u32), None);
+        }
+        // Already on his slots (results), another fighter, another fighter's portrait.
+        assert_eq!(own_slot(koopag, OWN_SLOTS), None);
+        assert_eq!(own_slot(*FIGHTER_KIND_KOOPA, 0), None);
+        // Lent to his intro's Bowser and given back.
+        assert_eq!(super::lent_color(OWN_SLOTS + 3, true), Some(3));
+        assert_eq!(super::lent_color(3, false), Some(OWN_SLOTS + 3));
+        assert_eq!(super::lent_color(3, true), None);
+        assert_eq!(portrait_color(smash::hash40("ui_chara_koopa"), 120), None);
     }
 }

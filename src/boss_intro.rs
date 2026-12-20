@@ -38,8 +38,10 @@ const SIGNATURE: [(usize, u32); 6] = [
 /// Frames to wait for every boss to start its entry (a CPU's boss can appear a few frames
 /// late) before picking the camera's boss, or going ahead with the countdown without one.
 const GRACE: u32 = 10;
-/// Frames Giga Bowser's entry waits for his boss item's files, which hold its camera.
-const GIGA_CAMERA_WAIT: u32 = 120;
+/// Longest waits for Galeem and Dharkon's joint entrance camera: for the game to load their
+/// manager's files, which hold it, then for it to show.
+const PAIR_FILES_WAIT: u32 = 300;
+const PAIR_CAMERA_WAIT: u32 = 480;
 /// Longest hold, in case an entry never ends.
 const LIMIT: u32 = 60 * 20;
 
@@ -52,9 +54,12 @@ static OURS: AtomicBool = AtomicBool::new(true);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 // We put up the boss camera; the manager's boss kind/variation before we set them.
 static CAMERA: AtomicBool = AtomicBool::new(false);
-// Giga Bowser's boss item files were asked for this battle, so his entry waits for them.
-static GIGA_FILES: AtomicBool = AtomicBool::new(false);
 static SAVED_KIND: AtomicU64 = AtomicU64::new(0);
+// Galeem and Dharkon's joint entrance waits at its first frame until its camera shows, and since when.
+static PAIR_HOLD: AtomicBool = AtomicBool::new(false);
+// Seen from the bosses' own frame, which runs after the camera has picked what the screen shows.
+static PAIR_SHOWN: AtomicBool = AtomicBool::new(false);
+static PAIR_SINCE: AtomicU32 = AtomicU32::new(0);
 // Each boss item's first motion in its entry status (sequence thread only).
 static mut FIRST_MOTION: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
 
@@ -179,8 +184,7 @@ pub(crate) unsafe fn boss_items() -> Vec<(u32, *mut smash::app::BattleObjectModu
 
 /// Giga Bowser is a fighter, not a boss item, and as a fighter starts the battle standing or
 /// walking in. While the countdown waits he plays his boss entry (Classic mode's) instead, with either
-/// GIGA_BOWSER_NORMAL rule set; it counts under his boss item's kind (whose entry camera
-/// plays when this battle loaded it).
+/// GIGA_BOWSER_NORMAL rule set; it counts under his boss item's kind.
 unsafe fn fighter_bosses() -> Vec<(u32, *mut smash::app::BattleObjectModuleAccessor, i32)> {
     let manager = crate::boss_helpers::fighter_manager();
     let mut out = Vec::new();
@@ -208,19 +212,161 @@ unsafe fn fighter_bosses() -> Vec<(u32, *mut smash::app::BattleObjectModuleAcces
                 StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_BOSS_ENTRY, false);
                 crate::boss_log!("[PB][Intro] Giga Bowser {id:#x} plays his boss entry");
             }
-            // A regular battle never loads his boss item, whose files hold the entry camera.
-            if PHASE.load(Relaxed) == 1
-                && !GIGA_FILES.load(Relaxed)
-                && !camera_loaded(*ITEM_KIND_KOOPAG)
-                && crate::roster_summon::preload_item(*ITEM_KIND_KOOPAG)
-            {
-                GIGA_FILES.store(true, Relaxed);
-                crate::boss_log!("[PB][Intro] loading Giga Bowser's boss item for its entry camera");
-            }
             out.push((id, boma, *ITEM_KIND_KOOPAG));
         }
     }
     out
+}
+
+/// Giga Bowser's boss entry is half of Classic's transformation: Bowser crouches in the purple
+/// lightning while Giga Bowser's own entry, unseen until `REVEAL`, builds up around him, then
+/// shows Giga Bowser. A regular battle has no Bowser, so a hidden Ditto brings one in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Transform {
+    Idle,
+    /// Waiting for Ditto's files (since frame).
+    Files(u32),
+    /// Ditto thrown (its id, since frame), waiting for its Bowser.
+    Ditto(u32, u32),
+    /// Bowser is out (his id), going into his boss entry.
+    Bowser(u32),
+    /// Both entries play; Bowser leaves at the reveal.
+    Playing(u32),
+    Off,
+}
+const DITTO_FILES_WAIT: u32 = 240;
+const DITTO_WAIT: u32 = 480;
+/// Frame of Giga Bowser's entry where his body first shows.
+const REVEAL: f32 = 390.0;
+static mut TRANSFORM: [Transform; 8] = [Transform::Idle; 8];
+// Giga Bowser's color is lent to his Bowser while the Ditto loads him.
+static mut LENT: [bool; 8] = [false; 8];
+
+unsafe fn give_color_back(n: usize) {
+    if std::mem::take(&mut (*&raw mut LENT)[n]) {
+        crate::gigabowser::lend_bowser_color(n, false);
+    }
+}
+
+/// Holds an entry on its first frame, silent.
+unsafe fn pause_entry(boma: *mut smash::app::BattleObjectModuleAccessor) {
+    MotionModule::set_frame(boma, 0.0, false);
+    MotionModule::set_rate(boma, 0.0);
+    SoundModule::stop_all_sound(boma);
+}
+
+/// Starts a fighter's entry motion over at its first frame, at full speed, with its sound.
+unsafe fn replay_entry(boma: *mut smash::app::BattleObjectModuleAccessor) {
+    SoundModule::stop_all_sound(boma);
+    let motion = smash::phx::Hash40 { hash: MotionModule::motion_kind(boma) };
+    MotionModule::change_motion(boma, motion, 0.0, 1.0, false, 0.0, false, false);
+}
+
+/// Bowser stands where Giga Bowser does, facing the same way.
+unsafe fn stand_with(bowser: *mut smash::app::BattleObjectModuleAccessor, giga: *mut smash::app::BattleObjectModuleAccessor) {
+    let pos = smash::phx::Vector3f { x: PostureModule::pos_x(giga), y: PostureModule::pos_y(giga), z: 0.0 };
+    PostureModule::set_pos(bowser, &pos);
+    PostureModule::set_lr(bowser, PostureModule::lr(giga));
+    PostureModule::update_rot_y_lr(bowser);
+}
+
+unsafe fn fighter(id: u32) -> Option<*mut smash::app::BattleObjectModuleAccessor> {
+    if !sv_battle_object::is_active(id) {
+        return None;
+    }
+    let boma = sv_battle_object::module_accessor(id);
+    (!boma.is_null()).then_some(boma)
+}
+
+/// One step of each Giga Bowser's transformation. His entry waits on its first frame (unseen)
+/// until his Bowser is in, then both start together; if no Bowser comes, his entry plays alone.
+unsafe fn transform(frames: u32) {
+    let boss_entry = *FIGHTER_STATUS_KIND_BOSS_ENTRY;
+    for (_, giga, _) in fighter_bosses() {
+        let n = crate::boss_helpers::entry_id(giga);
+        if n >= 8 || StatusModule::status_kind(giga) != boss_entry {
+            continue;
+        }
+        let ditto = *ITEM_KIND_METAMON;
+        let koopa = *FIGHTER_KIND_KOOPA;
+        let state = (*&raw mut TRANSFORM)[n];
+        let next = match state {
+            Transform::Idle if crate::roster_summon::stand_in_room() => {
+                if !camera_loaded(ditto) {
+                    crate::roster_summon::preload_item(ditto);
+                }
+                Transform::Files(frames)
+            }
+            Transform::Files(_) if camera_loaded(ditto) => {
+                // A Bowser copied from a record still on c120+ loads files that never come.
+                match crate::gigabowser::lend_bowser_color(n, true) {
+                    Some(lent) => {
+                        (*&raw mut LENT)[n] = lent;
+                        crate::roster_summon::throw_stand_in(giga, koopa).map_or(Transform::Off, |item| Transform::Ditto(item, frames))
+                    }
+                    None => Transform::Off,
+                }
+            }
+            Transform::Files(since) if frames - since < DITTO_FILES_WAIT => state,
+            Transform::Ditto(item, since) => match crate::roster_summon::stand_in_fighter(item, koopa) {
+                Some(bowser) => {
+                    stand_with(bowser, giga);
+                    StatusModule::change_status_request_from_script(bowser, boss_entry, false);
+                    Transform::Bowser((*bowser).battle_object_id)
+                }
+                None if frames - since < DITTO_WAIT => state,
+                None => {
+                    crate::roster_summon::remove_stand_in(n, None);
+                    Transform::Off
+                }
+            },
+            Transform::Bowser(id) => match fighter(id) {
+                Some(bowser) if StatusModule::status_kind(bowser) == boss_entry => {
+                    stand_with(bowser, giga);
+                    replay_entry(bowser);
+                    Transform::Playing(id)
+                }
+                Some(bowser) => {
+                    stand_with(bowser, giga);
+                    StatusModule::change_status_request_from_script(bowser, boss_entry, false);
+                    state
+                }
+                None => Transform::Off,
+            },
+            Transform::Playing(id) if MotionModule::frame(giga) < REVEAL && fighter(id).is_some() => state,
+            Transform::Playing(id) => {
+                crate::roster_summon::remove_stand_in(n, Some(id));
+                Transform::Off
+            }
+            _ => Transform::Off,
+        };
+        let waits = |t: Transform| matches!(t, Transform::Files(_) | Transform::Ditto(..) | Transform::Bowser(_));
+        if waits(next) {
+            pause_entry(giga);
+        } else if waits(state) {
+            replay_entry(giga);
+        }
+        if !matches!(next, Transform::Ditto(..)) {
+            give_color_back(n);
+        }
+        if next != state {
+            crate::boss_log!("[PB][Intro] Giga Bowser entry {n} transformation {state:?} -> {next:?} at frame {frames}");
+            (*&raw mut TRANSFORM)[n] = next;
+        }
+    }
+}
+
+/// The intro ends: no stand-in Bowser stays in the fight.
+unsafe fn end_transforms() {
+    for n in 0..8 {
+        match (*&raw mut TRANSFORM)[n] {
+            Transform::Ditto(..) => crate::roster_summon::remove_stand_in(n, None),
+            Transform::Bowser(id) | Transform::Playing(id) => crate::roster_summon::remove_stand_in(n, Some(id)),
+            _ => {}
+        }
+        give_color_back(n);
+        (*&raw mut TRANSFORM)[n] = Transform::Off;
+    }
 }
 
 /// Speed for Galeem's or Dharkon's entry before GO. Their joint entrance runs full length
@@ -230,6 +376,14 @@ pub(crate) unsafe fn light_dark_entry_rate(boss: *mut smash::app::BattleObjectMo
     let entry2 = smash::hash40("entry2");
     if MotionModule::motion_kind(boss) != entry2 {
         return fast;
+    }
+    if PAIR_HOLD.load(Relaxed) {
+        if CAMERA.load(Relaxed) && camera_shows() {
+            PAIR_SHOWN.store(true, Relaxed);
+        }
+        MotionModule::set_frame(boss, 0.0, false);
+        SoundModule::stop_all_sound(boss);
+        return 0.0;
     }
     let rate = entry_rate(fast);
     if rate != 1.0 || MotionModule::frame(boss) > 1.0 {
@@ -313,15 +467,41 @@ unsafe fn start_camera(kind: i32, variation: u32, frame: f32) {
     start();
     CAMERA.store(true, Relaxed);
     // The entry began before the countdown's first frame: start the camera where the boss already is.
+    let anim = set_camera_frame(frame);
+    crate::boss_log!("[PB][Intro] boss camera animation {anim:#x} from frame {frame:.1}");
+}
+
+/// The camera controller and its active camera, or 0s.
+unsafe fn active_camera() -> (usize, usize) {
     let holder = (at(CAMERA_CONTROLLER) as *const usize).read();
     let controller = if holder == 0 { 0 } else { (holder as *const usize).read() };
     let camera = if controller == 0 { 0 } else { ((controller + 0x130) as *const usize).read() };
+    (controller, camera)
+}
+
+/// Puts the active camera's animation at `frame`; returns the animation, or 0 without one.
+unsafe fn set_camera_frame(frame: f32) -> usize {
+    let (_, camera) = active_camera();
     let anim = if camera == 0 { 0 } else { ((camera + 0x60) as *const usize).read() };
     if anim != 0 {
         let set_frame: unsafe extern "C" fn(usize, f32) = std::mem::transmute(at(SET_ANIM_FRAME));
         set_frame(anim, frame);
     }
-    crate::boss_log!("[PB][Intro] boss camera animation {anim:#x} from frame {frame:.1}");
+    anim
+}
+
+/// The screen shows an animated camera: early in a battle the game keeps the battle camera on
+/// screen for a few seconds, whatever camera runs. The battle camera looks at a point about 100
+/// away; an animated camera's target is 1 in front of its eye (eye at +0xd30, target at +0xd20).
+unsafe fn camera_shows() -> bool {
+    let (controller, _) = active_camera();
+    if controller == 0 {
+        return false;
+    }
+    let eye = ((controller + 0xd30) as *const [f32; 3]).read();
+    let target = ((controller + 0xd20) as *const [f32; 3]).read();
+    let gap = eye.iter().zip(target).map(|(a, b)| (a - b) * (a - b)).sum::<f32>().sqrt();
+    gap < 2.0
 }
 
 unsafe fn camera_done() -> bool {
@@ -359,22 +539,31 @@ unsafe fn hold(seq: usize) -> bool {
     if frames == 1 {
         restart_entries();
     }
+    transform(frames);
     let bosses = entering();
     if phase == 1 {
+        // Galeem and Dharkon's joint entrance (only it lists them in `entering`) holds at its first
+        // frame until its camera, their manager's, shows.
+        let manager = *ITEM_KIND_KIILADARZMANAGER;
+        if !PAIR_HOLD.load(Relaxed) && bosses.iter().any(|&(_, kind, _)| kind == *ITEM_KIND_KIILA || kind == *ITEM_KIND_DARZ) {
+            PAIR_HOLD.store(true, Relaxed);
+            // A regular battle doesn't always load the manager: ask for its files.
+            if !camera_loaded(manager) && crate::roster_summon::preload_item(manager) {
+                crate::boss_log!("[PB][Intro] loading Galeem and Dharkon's manager for their entrance camera");
+            }
+        }
         if frames < GRACE {
             return true;
         }
         let Some((id, kind)) = featured(&bosses) else {
             crate::boss_log!("[PB][Intro] no boss entry after {frames} frames; countdown goes on");
+            PAIR_HOLD.store(false, Relaxed);
             PHASE.store(0, Relaxed);
+            end_transforms();
             music(true);
             return false;
         };
-        if kind == *ITEM_KIND_KOOPAG
-            && GIGA_FILES.load(Relaxed)
-            && !camera_loaded(kind)
-            && frames < GRACE + GIGA_CAMERA_WAIT
-        {
+        if PAIR_HOLD.load(Relaxed) && !camera_loaded(manager) && frames < GRACE + PAIR_FILES_WAIT {
             return true;
         }
         crate::boss_log!("[PB][Intro] frame {frames}: featuring item {id:#x} kind {kind}; entries (id, kind, frames left): {bosses:?}");
@@ -386,16 +575,33 @@ unsafe fn hold(seq: usize) -> bool {
             [*ITEM_KIND_MASTERHAND, *ITEM_KIND_CRAZYHAND],
             [*ITEM_KIND_KIILA, *ITEM_KIND_DARZ, *ITEM_KIND_KIILADARZMANAGER],
         );
-        // Galeem and Dharkon's pair camera belongs to their manager, which a regular battle never
-        // loads. Their own cameras frame one boss in the middle and miss the pair, so the joint
-        // entrance plays with the battle camera, which shows the whole stage.
-        if camera_loaded(camera) {
+        // Giga Bowser's camera is Classic's, fixed to that arena, so on other stages it shows
+        // empty floor; his entry plays with the battle camera, which follows him.
+        if kind != *ITEM_KIND_KOOPAG && camera_loaded(camera) {
             start_camera(camera, variation, MotionModule::frame(boma));
         } else {
-            crate::boss_log!("[PB][Intro] kind {camera} has no entry camera loaded; entries play with the battle camera");
+            crate::boss_log!("[PB][Intro] kind {camera}: entries play with the battle camera");
         }
+        if PAIR_HOLD.load(Relaxed) && !(CAMERA.load(Relaxed) && camera == *ITEM_KIND_KIILADARZMANAGER) {
+            PAIR_HOLD.store(false, Relaxed);
+            restart_entries();
+        }
+        PAIR_SINCE.store(frames, Relaxed);
         PHASE.store(2, Relaxed);
         return true;
+    }
+    if PAIR_HOLD.load(Relaxed) {
+        let waited = frames - PAIR_SINCE.load(Relaxed);
+        // In a team battle the partner's fighter joins a little later than the first.
+        let both = [*ITEM_KIND_KIILA, *ITEM_KIND_DARZ].iter().all(|k| bosses.iter().any(|&(_, kind, _)| kind == *k));
+        if !(PAIR_SHOWN.load(Relaxed) && both) && waited < PAIR_CAMERA_WAIT {
+            set_camera_frame(0.0);
+            return true;
+        }
+        crate::boss_log!("[PB][Intro] after {waited} frames (camera shows {}, both in {both}); their entrance starts", PAIR_SHOWN.load(Relaxed));
+        PAIR_HOLD.store(false, Relaxed);
+        restart_entries();
+        set_camera_frame(0.0);
     }
     let camera = !CAMERA.load(Relaxed) || camera_done();
     if (!bosses.is_empty() || !camera) && frames < LIMIT {
@@ -403,6 +609,7 @@ unsafe fn hold(seq: usize) -> bool {
     }
     crate::boss_log!("[PB][Intro] released at frame {frames} (entries left {}, camera done {camera}); fight starts", bosses.len());
     end_camera();
+    end_transforms();
     PHASE.store(0, Relaxed);
     start_fight(seq);
     music(true);
@@ -416,8 +623,12 @@ unsafe extern "C" fn seq_init(ctx: &mut InlineCtx) {
     crate::boss_log!("[PB][Intro] countdown set up; normal Ready/GO: {ours}");
     FRAMES.store(0, Relaxed);
     CAMERA.store(false, Relaxed);
-    GIGA_FILES.store(false, Relaxed);
+    PAIR_HOLD.store(false, Relaxed);
+    PAIR_SHOWN.store(false, Relaxed);
     (*&raw mut FIRST_MOTION).clear();
+    *&raw mut TRANSFORM = [Transform::Idle; 8];
+    *&raw mut LENT = [false; 8];
+    crate::roster_summon::forget_stand_ins();
     music(!ours);
 }
 

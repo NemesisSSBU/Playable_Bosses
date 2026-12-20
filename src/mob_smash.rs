@@ -98,6 +98,10 @@ pub(crate) unsafe fn remove_puppet(slot: usize) {
     }
 }
 
+pub(crate) unsafe fn is_puppet(slot: usize) -> bool {
+    is_puppet_active(slot as i32)
+}
+
 pub(crate) unsafe fn configure_roster_puppet(boss: *mut BattleObjectModuleAccessor, entry: i32) {
     PASS.store(true, std::sync::atomic::Ordering::Release);
     configure(boss, entry, 480, 1.0, 1.5, 1.0, Hash40::new_raw(0x1b9c71ad7e));

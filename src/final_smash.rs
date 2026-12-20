@@ -7,6 +7,7 @@ use smash::app::{lua_bind::*, sv_information, BattleObjectModuleAccessor as Boma
 use smash::lib::lua_const::*;
 use smash::lua2cpp::L2CFighterCommon;
 use smash::phx::{Hash40, Vector4f};
+use smash_script::lua_args;
 
 const POWER: f32 = 1.5;
 const RETRY: u16 = 6; // re-request a step that has not started every N frames
@@ -80,11 +81,19 @@ pub unsafe fn tick_with(
     if entry >= MAX_FIGHTERS || host.is_null() || boss.is_null() {
         return false;
     }
-    // The hidden host must never run its own Final Smash (Mario Finale).
+    // The host must never run its own Final Smash (Mario Finale, or Giga Bowser's after the
+    // boss's one): B starts it while the game still marks it available.
     let native = WorkModule::is_flag(host, *FIGHTER_INSTANCE_WORK_ID_FLAG_FINAL);
     if native {
         WorkModule::off_flag(host, *FIGHTER_INSTANCE_WORK_ID_FLAG_FINAL);
+        WorkModule::off_flag(host, *FIGHTER_INSTANCE_WORK_ID_FLAG_FINAL_AVAILABLE);
     }
+    // The game's rainbow aura comes a few frames after the ball and outlives a KO; the boss's
+    // own glow shows the charge.
+    fighter.clear_lua_stack();
+    lua_args!(fighter, true);
+    smash::app::sv_animcmd::FT_REMOVE_FINAL_AURA(fighter.lua_state_agent);
+    fighter.clear_lua_stack();
     let fs = &mut *(&raw mut FS[entry]);
     if !CONFIG.options.boss_final_smash.unwrap_or(true) {
         return false;

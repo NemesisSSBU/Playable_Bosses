@@ -31,7 +31,9 @@ mod ganon;
 mod gigabowser;
 mod marx;
 mod mastercrazy;
+mod merged_files;
 mod mob_smash;
+mod module_unload;
 mod party;
 mod final_smash;
 mod light_dark;
@@ -4092,9 +4094,30 @@ fn ui_db_reservations(
     }
 }
 
+/// Where releases up to 3.2.0 installed the plugin. It now ships as the mod folder's plugin.nro.
+const LEGACY_PLUGIN: &str =
+    "sd:/atmosphere/contents/01006A800016E000/romfs/skyline/plugins/libcomp_boss.nro";
+
+/// Both copies would run and install every hook twice.
+fn installed_twice() -> bool {
+    config::CONFIG_DIR.as_ref().is_some_and(|dir| {
+        std::path::Path::new(LEGACY_PLUGIN).exists()
+            && std::path::Path::new(&format!("{dir}/plugin.nro")).exists()
+    })
+}
+
 #[cfg(not(test))]
 #[skyline::main(name = "comp_boss")]
 pub fn main() {
+    if installed_twice() {
+        skyline::error::show_error(
+            69,
+            "Playable Bosses is installed twice.\0",
+            "Playable Bosses now loads from ultimate/mods/Bosses/plugin.nro.\nDelete atmosphere/contents/01006A800016E000/romfs/skyline/plugins/libcomp_boss.nro from the SD card and restart the game.\0",
+        );
+        return;
+    }
+    merged_files::install();
     let cfg = &*CONFIG;
     let opts = &cfg.options;
     amiibo_preview::install();
@@ -4171,6 +4194,7 @@ pub fn main() {
     boss_finish::install();
     entry_sound::install();
     mob_smash::install();
+    module_unload::install();
     unsafe { roster_summon::install() };
     unsafe { light_dark::install() };
     unsafe { training_menu::install() };

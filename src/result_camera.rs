@@ -1369,6 +1369,9 @@ unsafe fn match_host_result_view(
     view
 }
 
+/// His victory: he has no winning pose, so he roars his up taunt once, then idles.
+const GIGA_BOWSER_VICTORY: &str = "appeal_hi_r";
+
 /// Giga Bowser is a fighter and always shows, but he has no winning or losing pose, so he would
 /// stand with his arms straight out, behind his own name or too large for a loser's panel.
 pub unsafe fn pose_giga_bowser(module_accessor: *mut BattleObjectModuleAccessor) {
@@ -1379,19 +1382,41 @@ pub unsafe fn pose_giga_bowser(module_accessor: *mut BattleObjectModuleAccessor)
     };
     // Where the game stood each one, and where he was put instead.
     static mut SPOT: [(Vector3f, Vector3f); MAX_FIGHTERS] = [(ORIGIN, ORIGIN); MAX_FIGHTERS];
+    static mut ROARED: [bool; MAX_FIGHTERS] = [false; MAX_FIGHTERS];
+    // The camera's last eye and target, how many frames it was seen, and his placement once fixed.
+    static mut SEEN: [([[f32; 6]; 3], u8); MAX_FIGHTERS] = [([[0.0; 6]; 3], 0); MAX_FIGHTERS];
+    static mut PLACED: [Option<(f32, Vector3f, Vector3f)>; MAX_FIGHTERS] = [None; MAX_FIGHTERS];
     let entry = boss_helpers::entry_id(module_accessor);
     let fighter_manager = boss_helpers::fighter_manager();
-    if entry >= MAX_FIGHTERS
-        || fighter_manager.is_null()
+    if entry >= MAX_FIGHTERS {
+        return;
+    }
+    if fighter_manager.is_null()
         || !FighterManager::is_result_mode(fighter_manager)
         || smash::app::stage::get_stage_id() != boss_helpers::STAGE_ID_RESULT
     {
+        ROARED[entry] = false;
+        PLACED[entry] = None;
         return;
     }
-    if MotionModule::motion_kind(module_accessor) != smash::hash40("wait") {
+    let winner = result_view(module_accessor) < 0;
+    let motion = MotionModule::motion_kind(module_accessor);
+    let playing = MotionModule::frame(module_accessor) < MotionModule::end_frame(module_accessor) - 1.0;
+    let roaring = motion == smash::hash40(GIGA_BOWSER_VICTORY) && playing;
+    // The result's own motions come first, then he roars from his idle, which plays once, so it
+    // is started again at its end.
+    let next = if winner && !ROARED[entry] && motion == smash::hash40("wait") {
+        ROARED[entry] = true;
+        Some(GIGA_BOWSER_VICTORY)
+    } else if !roaring && (motion != smash::hash40("wait") || !playing) {
+        Some("wait")
+    } else {
+        None
+    };
+    if let Some(next) = next {
         MotionModule::change_motion(
             module_accessor,
-            Hash40::new("wait"),
+            Hash40::new(next),
             0.0,
             1.0,
             false,
@@ -1406,15 +1431,41 @@ pub unsafe fn pose_giga_bowser(module_accessor: *mut BattleObjectModuleAccessor)
     let (spot, put) = SPOT[entry];
     if (now.x - put.x).hypot(now.z - put.z) > 0.1 {
         SPOT[entry] = (now, now);
+        SEEN[entry].1 = 0;
+        PLACED[entry] = None;
         return;
     }
     // The camera follows a fighter, so it has to stay on the spot he is moved away from.
     CameraModule::set_enable_update_pos(module_accessor, 0, 0);
-    let (scale, pos, rot) = if result_view(module_accessor) >= 0 {
+    let (scale, pos, rot) = if !winner {
         let (scale, _, y) = loser_panel_fit("giga_bowser");
         (scale, Vector3f { y, ..spot }, ORIGIN)
+    } else if let Some(placed) = PLACED[entry] {
+        placed
     } else {
-        winner_fit("giga_bowser", &spot)
+        let [eye_x, eye_y, eye_z] = camera_vector(camera_eye);
+        let [target_x, target_y, target_z] = camera_vector(camera_target);
+        let (seen, count) = &mut SEEN[entry];
+        seen.rotate_left(1);
+        seen[2] = [eye_x, eye_y, eye_z, target_x, target_y, target_z];
+        *count = count.saturating_add(1);
+        // The first frame may come before the camera starts, so it waits for three more.
+        let camera = if *count >= 4 { settled_camera(seen) } else { seen[2] };
+        let (_, height) = boss_middle_and_height("giga_bowser");
+        let (scale, [x, y, z], turn) = stand_to_camera(
+            [camera[0], camera[1], camera[2]],
+            [camera[3], camera[4], camera[5]],
+            camera_fov(),
+            [spot.x, spot.y, spot.z],
+            height,
+            shown_winners() < 2,
+        );
+        let placed = (scale, Vector3f { x, y, z }, Vector3f { x: 0.0, y: turn, z: 0.0 });
+        // He stands still where the camera ends up, rather than move with it.
+        if *count >= 4 {
+            PLACED[entry] = Some(placed);
+        }
+        placed
     };
     SPOT[entry] = (spot, pos);
     ModelModule::set_scale(module_accessor, scale);
@@ -1529,6 +1580,60 @@ fn fit_to_camera(
         middle[axis] - center * scale
     });
     (scale, pos, front[0].atan2(front[2]).to_degrees())
+}
+
+/// Where the eased results camera comes to rest, from three frames in a row: it closes a fixed
+/// share of the gap each frame.
+fn settled_camera(seen: &[[f32; 6]; 3]) -> [f32; 6] {
+    core::array::from_fn(|axis| {
+        let (first, second) = (seen[1][axis] - seen[0][axis], seen[2][axis] - seen[1][axis]);
+        if (first - second).abs() < 1e-4 || second / first <= 0.0 || second / first >= 0.99 {
+            seen[2][axis]
+        } else {
+            seen[2][axis] + second * second / (first - second)
+        }
+    })
+}
+
+/// Scale, feet and turn (degrees) that stand a walking boss on the floor in a victory shot, facing
+/// the camera: his feet stay on the floor at his spot (pushed back until the shot shows them), right of
+/// the name when he won alone, as tall as the shot allows.
+fn stand_to_camera(
+    eye: [f32; 3],
+    target: [f32; 3],
+    fov_degrees: f32,
+    feet: [f32; 3],
+    height: f32,
+    alone: bool,
+) -> (f32, [f32; 3], f32) {
+    // Screen heights (-1 bottom, 1 top) of his feet at the lowest and of his head.
+    const LOWEST_FEET: f32 = -0.8;
+    let top = if alone { 0.75 } else { 0.6 };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let look = sub(target, eye);
+    let look = look.map(|axis| axis / dot(look, look).sqrt());
+    let flat = look[0].hypot(look[2]).max(0.001);
+    let right = [-look[2] / flat, 0.0, look[0] / flat];
+    let up = [-right[2] * look[1], flat, right[0] * look[1]];
+    let ahead = [look[0] / flat, 0.0, look[2] / flat];
+    let tan = (fov_degrees.to_radians() / 2.0).tan();
+    let mut feet = feet;
+    let a = sub(feet, eye);
+    if dot(a, up) < LOWEST_FEET * tan * dot(a, look) {
+        let back = (LOWEST_FEET * tan * dot(a, look) - dot(a, up))
+            / (dot(ahead, up) - LOWEST_FEET * tan * dot(ahead, look));
+        feet = core::array::from_fn(|axis| feet[axis] + ahead[axis] * back);
+    }
+    if alone {
+        let a = sub(feet, eye);
+        let side = 0.4 * dot(a, look) * tan * 16.0 / 9.0 - dot(a, right);
+        feet = core::array::from_fn(|axis| feet[axis] + right[axis] * side);
+    }
+    let a = sub(feet, eye);
+    let tall = (top * tan * dot(a, look) - dot(a, up)) / (up[1] - top * tan * look[1]);
+    let front = sub(eye, feet);
+    ((tall / height).clamp(0.2, 4.0), feet, front[0].atan2(front[2]).to_degrees())
 }
 
 /// How large a boss is in a loser's panel, and how far right and up it is moved to fill it.
@@ -1798,6 +1903,60 @@ mod tests {
             assert!((0.1..0.5).contains(&(side / depth)), "{}", side / depth);
             let away = to_middle[0].hypot(to_middle[2]);
             assert!((sin * to_middle[0] + cos * to_middle[2]) / away < -0.999);
+        }
+    }
+
+    #[test]
+    fn the_results_camera_rest_is_known_from_its_first_frames() {
+        // Its eye closes 15% of the gap a frame and its target 5.7% (13.0.5).
+        let rest = [3.0, 64.0, 272.5, 28.8, 40.7, 0.0];
+        let start = [0.4, 14.4, 194.9, 1.7, 2.7, 0.0];
+        let at = |frame: i32| -> [f32; 6] {
+            core::array::from_fn(|axis| {
+                let keep: f32 = if axis < 3 { 0.85 } else { 0.943 };
+                rest[axis] + (start[axis] - rest[axis]) * keep.powi(frame)
+            })
+        };
+        for frame in [1, 5, 40, 400] {
+            let settled = super::settled_camera(&[at(frame), at(frame + 1), at(frame + 2)]);
+            for axis in 0..6 {
+                assert!((settled[axis] - rest[axis]).abs() < 0.1, "frame {frame}: {settled:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn giga_bowser_stands_on_the_floor_in_every_victory_shot() {
+        let screen = |eye: [f32; 3], target: [f32; 3], fov: f32, p: [f32; 3]| {
+            let d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+            let l = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+            let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
+            let l = l.map(|axis| axis / n);
+            let f = l[0].hypot(l[2]);
+            let (r, u) = ([-l[2] / f, 0.0, l[0] / f], [-l[0] * l[1] / f, f, -l[2] * l[1] / f]);
+            let depth = d[0] * l[0] + d[1] * l[1] + d[2] * l[2];
+            let t = (fov.to_radians() / 2.0).tan();
+            ((d[0] * r[0] + d[2] * r[2]) / (depth * t * 16.0 / 9.0), (d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / (depth * t))
+        };
+        // His own victory camera settled (13.0.5), its first frame, and a camera close and low.
+        for (eye, target, fov, alone) in [
+            ([-11.4, 81.7, 299.2], [14.6, 49.1, 0.0], 30.0, true),
+            ([0.0, 5.6, 159.5], [0.0, 0.4, 0.0], 30.0, true),
+            ([-11.4, 81.7, 299.2], [14.6, 49.1, 0.0], 30.0, false),
+            ([0.0, 20.0, 60.0], [0.0, 15.0, 0.0], 30.0, true),
+        ] {
+            let (scale, feet, turn) = super::stand_to_camera(eye, target, fov, [0.0; 3], 64.0, alone);
+            assert_eq!(feet[1], 0.0, "on the floor");
+            let (x, low) = screen(eye, target, fov, feet);
+            let (_, high) = screen(eye, target, fov, [feet[0], 64.0 * scale, feet[2]]);
+            assert!(low >= -0.801, "feet in the shot: {low}");
+            assert!((high - if alone { 0.75 } else { 0.6 }).abs() < 0.01, "head {high}");
+            if alone {
+                assert!((x - 0.4).abs() < 0.01, "right of the name: {x}");
+            }
+            let (sin, cos) = turn.to_radians().sin_cos();
+            let away = [eye[0] - feet[0], eye[2] - feet[2]];
+            assert!((sin * away[0] + cos * away[1]) / away[0].hypot(away[1]) > 0.999, "faces the camera");
         }
     }
 
