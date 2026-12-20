@@ -332,6 +332,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                 let out = status == *FIGHTER_STATUS_KIND_DEAD || status == *FIGHTER_STATUS_KIND_STANDBY;
                 let damage = if out { hp } else { DamageModule::damage(module_accessor, 0) };
                 hud.observe(module_accessor, Some(hp), damage);
+                crate::boss_bar::observe_fighter(module_accessor, ENTRY_ID, hp, damage);
                 let lifecycle_blocked = status == *FIGHTER_STATUS_KIND_DEAD
                     || status == *FIGHTER_STATUS_KIND_REBIRTH
                     || status == *FIGHTER_STATUS_KIND_STANDBY;

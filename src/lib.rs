@@ -4095,13 +4095,16 @@ fn ui_db_reservations(
 }
 
 /// Where releases up to 3.2.0 installed the plugin. It now ships as the mod folder's plugin.nro.
-const LEGACY_PLUGIN: &str =
-    "sd:/atmosphere/contents/01006A800016E000/romfs/skyline/plugins/libcomp_boss.nro";
+/// rom: also sees emulator mod folders, which the SD path misses.
+const LEGACY_PLUGINS: [&str; 2] = [
+    "sd:/atmosphere/contents/01006A800016E000/romfs/skyline/plugins/libcomp_boss.nro",
+    "rom:/skyline/plugins/libcomp_boss.nro",
+];
 
 /// Both copies would run and install every hook twice.
 fn installed_twice() -> bool {
     config::CONFIG_DIR.as_ref().is_some_and(|dir| {
-        std::path::Path::new(LEGACY_PLUGIN).exists()
+        LEGACY_PLUGINS.iter().any(|path| std::path::Path::new(path).exists())
             && std::path::Path::new(&format!("{dir}/plugin.nro")).exists()
     })
 }
@@ -4109,15 +4112,17 @@ fn installed_twice() -> bool {
 #[cfg(not(test))]
 #[skyline::main(name = "comp_boss")]
 pub fn main() {
+    // Before the check: a leftover 3.2.0 plugin still adds the boss rows, and the
+    // CSS softlocks or shows one column without room for them.
+    merged_files::install();
     if installed_twice() {
         skyline::error::show_error(
             69,
             "Playable Bosses is installed twice.\0",
-            "Playable Bosses now loads from ultimate/mods/Bosses/plugin.nro.\nDelete atmosphere/contents/01006A800016E000/romfs/skyline/plugins/libcomp_boss.nro from the SD card and restart the game.\0",
+            "Playable Bosses now loads from ultimate/mods/Bosses/plugin.nro.\nDelete libcomp_boss.nro from skyline/plugins (atmosphere/contents/01006A800016E000/romfs/skyline/plugins, or your emulator's mod folder) and restart the game.\0",
         );
         return;
     }
-    merged_files::install();
     let cfg = &*CONFIG;
     let opts = &cfg.options;
     amiibo_preview::install();

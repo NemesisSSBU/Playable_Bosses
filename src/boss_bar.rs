@@ -14,6 +14,8 @@ struct Addrs {
     manager: usize,
     hud_owner: usize,
     entry_vtable: usize,
+    /// The game's fighter-boss entry (Classic's Giga Bowser).
+    fighter_vtable: usize,
     block_vtable: usize,
     alloc: usize,
     free: usize,
@@ -26,6 +28,7 @@ const V13_0_4: Addrs = Addrs {
     manager: 0x52b7ef8,
     hud_owner: 0x52c2420,
     entry_vtable: 0x4f73ad0,
+    fighter_vtable: 0x4f73a40,
     block_vtable: 0x4f739d0,
     alloc: 0x392dce0,
     free: 0x392e590,
@@ -38,6 +41,7 @@ const V13_0_5: Addrs = Addrs {
     manager: 0x52b8ef8,
     hud_owner: 0x52c3420,
     entry_vtable: 0x4f74ad0,
+    fighter_vtable: 0x4f74a40,
     block_vtable: 0x4f749d0,
     alloc: 0x392e290,
     free: 0x392eb40,
@@ -127,6 +131,13 @@ static mut SEEN: [Option<(u32, usize, i32)>; MAX_FIGHTERS] = [None; MAX_FIGHTERS
 // The boss item each entry lost to damage (0: none). The host's damage is wiped when it
 // loses the stock, but that item's bar and HP number stay empty until another item takes over.
 static mut EMPTIED: [u32; MAX_FIGHTERS] = [0; MAX_FIGHTERS];
+// A fighter boss (Giga Bowser) gets the game's fighter-boss entry, which holds its fighter entry
+// at +8. Its slots 8 and 9 (max and current HP) read Stamina, so ours give the boss HP instead,
+// and the slots that set the fighter up for a boss battle (5, 12 to 15) do nothing.
+static mut FIGHTER_VTABLE: [usize; 16] = [0; 16];
+const FIGHTER_SETUP_SLOTS: [usize; 5] = [5, 12, 13, 14, 15];
+static FIGHTER_MAX_HP: [AtomicU32; MAX_FIGHTERS] = [const { AtomicU32::new(0) }; MAX_FIGHTERS];
+static FIGHTER_HP: [AtomicU32; MAX_FIGHTERS] = [const { AtomicU32::new(0) }; MAX_FIGHTERS];
 
 unsafe fn rd<T: Copy>(a: usize) -> T {
     (a as *const T).read_volatile()
@@ -172,19 +183,7 @@ pub(crate) unsafe fn observe(host: *mut Boma, entry: usize, cap: Option<f32>) ->
     let Some((object, item, kind)) = (*&raw mut SEEN).get_mut(entry).and_then(Option::take) else { return damage };
     let Some(cap) = cap.filter(|c| c.is_finite() && *c > 0.0) else { return damage };
     let damage = lasting_damage(&mut *(&raw mut EMPTIED[entry]), object, damage, cap);
-    if !ACTIVE.load(Relaxed) || FighterUtil::is_hp_mode(host) {
-        return damage;
-    }
-    if PLAYERS.load(Relaxed) < 0 {
-        let manager = crate::boss_helpers::fighter_manager();
-        if manager.is_null() {
-            return damage;
-        }
-        let n = FighterManager::entry_count(manager) as i32;
-        crate::boss_log!("[PB][BossBar] {n} player(s); bar {}", if n < MAX_PLAYERS { "on" } else { "off" });
-        PLAYERS.store(n, Relaxed);
-    }
-    if PLAYERS.load(Relaxed) >= MAX_PLAYERS {
+    if !bar_wanted(host) {
         return damage;
     }
     let item = item as *mut Boma;
@@ -193,6 +192,64 @@ pub(crate) unsafe fn observe(host: *mut Boma, entry: usize, cap: Option<f32>) ->
     WorkModule::set_float(item, max, *ITEM_INSTANCE_WORK_FLOAT_HP_MAX);
     add(entry, object, item as usize - BOMA_IN_ITEM, kind, TeamModule::team_no(host));
     damage
+}
+
+/// This battle shows the bar: not Stamina, and fewer than `MAX_PLAYERS` players.
+unsafe fn bar_wanted(host: *mut Boma) -> bool {
+    if !ACTIVE.load(Relaxed) || FighterUtil::is_hp_mode(host) {
+        return false;
+    }
+    if PLAYERS.load(Relaxed) < 0 {
+        let manager = crate::boss_helpers::fighter_manager();
+        if manager.is_null() {
+            return false;
+        }
+        let n = FighterManager::entry_count(manager) as i32;
+        crate::boss_log!("[PB][BossBar] {n} player(s); bar {}", if n < MAX_PLAYERS { "on" } else { "off" });
+        PLAYERS.store(n, Relaxed);
+    }
+    PLAYERS.load(Relaxed) < MAX_PLAYERS
+}
+
+/// Fighter thread, each frame of a fighter boss (Giga Bowser), with its boss HP and damage.
+pub(crate) unsafe fn observe_fighter(host: *mut Boma, entry: usize, cap: f32, damage: f32) {
+    if entry >= MAX_FIGHTERS || (*&raw const FIGHTER_VTABLE)[0] == 0 || !(cap.is_finite() && cap > 0.0) || !bar_wanted(host) {
+        return;
+    }
+    FIGHTER_MAX_HP[entry].store(cap.to_bits(), Relaxed);
+    FIGHTER_HP[entry].store((cap - damage).clamp(0.0, cap).to_bits(), Relaxed);
+    add(entry, (*host).battle_object_id, 0, *ITEM_KIND_KOOPAG, TeamModule::team_no(host));
+}
+
+unsafe extern "C" fn fighter_max_hp(e: usize) -> f32 {
+    fighter_value(e, &FIGHTER_MAX_HP)
+}
+unsafe extern "C" fn fighter_hp(e: usize) -> f32 {
+    fighter_value(e, &FIGHTER_HP)
+}
+unsafe fn fighter_value(e: usize, values: &[AtomicU32; MAX_FIGHTERS]) -> f32 {
+    values.get(rd::<i32>(e + 8) as usize).map_or(0.0, |v| f32::from_bits(v.load(Relaxed)))
+}
+extern "C" fn nothing() {}
+
+/// Our entry's fields: a boss item's, or the fighter-boss entry's for a fighter boss (`item` 0).
+/// A row can change from one to the other when a boss takes another's bar.
+unsafe fn write_entry(e: usize, entry: usize, item: usize, object: u32, kind: i32) {
+    if item != 0 {
+        wr(e, at(addrs().entry_vtable));
+        wr(e + 8, item);
+        wr(e + 0x10, object);
+        wr(e + 0x14, kind);
+        wr(e + 0x18, 0u8);
+    } else {
+        wr(e, (&raw const FIGHTER_VTABLE) as usize);
+        wr(e + 8, entry as i32);
+        wr(e + 0xc, kind);
+        wr(e + 0x10, 0u8);
+        wr(e + 0x14, 0u32);
+        wr(e + 0x18, 0u32);
+        wr(e + 0x1c, 0u8);
+    }
 }
 
 /// Two bosses on one team that the game also pits against you together show its icon of
@@ -302,10 +359,13 @@ unsafe fn list(bar: &mut Bar, entry: usize, object: u32, item: usize, kind: i32,
     let listed = |e: usize| (begin..end).step_by(0x10).any(|p| rd::<usize>(p) == e);
     let row = bar.rows.iter().position(|r| r.entry == entry);
     let live = smash::app::sv_information::is_ready_go();
-    let status = StatusModule::status_kind((item + BOMA_IN_ITEM) as *mut Boma);
+    let alive = item == 0 || {
+        let status = StatusModule::status_kind((item + BOMA_IN_ITEM) as *mut Boma);
+        status != *ITEM_STATUS_KIND_DEAD && status != *ITEM_STATUS_KIND_STANDBY
+    };
     // A death empties the slots of every boss of that kind: one still fighting goes back in its own.
     let hole = row
-        .filter(|_| status != *ITEM_STATUS_KIND_DEAD && status != *ITEM_STATUS_KIND_STANDBY)
+        .filter(|_| alive)
         .and_then(|i| std::iter::once(begin + i * 0x10).chain((begin..end).step_by(0x10)).find(|&p| p < end && rd::<usize>(p) == 0));
     match row {
         Some(i) if listed(bar.rows[i].e) => {
@@ -313,10 +373,7 @@ unsafe fn list(bar: &mut Bar, entry: usize, object: u32, item: usize, kind: i32,
             if r.object != object {
                 // A new boss item (next stock): point our entry at it.
                 crate::boss_log!("[PB][BossBar] row {i} -> item {object:#x} kind={kind}");
-                wr(r.e + 8, item);
-                wr(r.e + 0x10, object);
-                wr(r.e + 0x14, kind);
-                wr(r.e + 0x18, 0u8);
+                write_entry(r.e, entry, item, object, kind);
                 r.object = object;
                 r.kind = kind;
                 bar.restart |= bar.shown > 0;
@@ -327,7 +384,7 @@ unsafe fn list(bar: &mut Bar, entry: usize, object: u32, item: usize, kind: i32,
         Some(i) if hole.is_none() && bar.shown > 0 && bar.rows[i].object == object && live => {}
         _ => {
             let same = live && hole.is_some() && row.is_some_and(|i| bar.rows[i].object == object);
-            let Some(e) = push(data, hole, item, object, kind) else { return };
+            let Some(e) = push(data, hole, entry, item, object, kind) else { return };
             crate::boss_log!("[PB][BossBar] entry {entry} listed for item {object:#x} kind={kind}");
             // The game frees the entries it drops, so the new one can take another row's old address:
             // that row is no longer listed either.
@@ -357,13 +414,14 @@ fn name(kind: i32) -> &'static str {
         (*ITEM_KIND_LIOLEUSBOSS, "RATHALOS\0"),
         (*ITEM_KIND_KIILA, "GALEEM\0"),
         (*ITEM_KIND_DARZ, "DHARKON\0"),
+        (*ITEM_KIND_KOOPAG, "GIGA BOWSER\0"),
     ]
     .iter()
     .find(|(k, _)| *k == kind)
     .map_or("\0", |(_, n)| n)
 }
 
-unsafe fn push(data: usize, hole: Option<usize>, item: usize, object: u32, kind: i32) -> Option<usize> {
+unsafe fn push(data: usize, hole: Option<usize>, entry: usize, item: usize, object: u32, kind: i32) -> Option<usize> {
     let a = addrs();
     let alloc: unsafe extern "C" fn(usize, usize) -> usize = std::mem::transmute(at(a.alloc));
     let block = alloc(0x10, BLOCK_SIZE);
@@ -374,11 +432,7 @@ unsafe fn push(data: usize, hole: Option<usize>, item: usize, object: u32, kind:
     wr(block, at(a.block_vtable));
     wr(block + 8, 0usize);
     wr(block + 0x10, 0usize);
-    wr(e, at(a.entry_vtable));
-    wr(e + 8, item);
-    wr(e + 0x10, object);
-    wr(e + 0x14, kind);
-    wr(e + 0x18, 0u8);
+    write_entry(e, entry, item, object, kind);
     let end: usize = rd(data + 0x118);
     if let Some(slot) = hole {
         wr(slot + 8, block);
@@ -640,6 +694,21 @@ pub(super) fn install() {
         if !open_manager(text) {
             println!("[PB][BossBar] could not open the boss manager");
             return;
+        }
+        // Slots 2, 8 and 9 start by reading the fighter entry at +8 (`ldrsw x8, [x0, #8]`).
+        let fighter = |i: usize| rd::<usize>(text + a.fighter_vtable + i * 8);
+        if (0..16).all(|i| in_text(fighter(i))) && [2, 8].iter().all(|&i| rd::<u32>(fighter(i)) == 0xb9800808) {
+            let vtable = &mut *&raw mut FIGHTER_VTABLE;
+            for (i, slot) in vtable.iter_mut().enumerate() {
+                *slot = fighter(i);
+            }
+            for i in FIGHTER_SETUP_SLOTS {
+                vtable[i] = nothing as extern "C" fn() as usize;
+            }
+            vtable[8] = fighter_max_hp as unsafe extern "C" fn(usize) -> f32 as usize;
+            vtable[9] = fighter_hp as unsafe extern "C" fn(usize) -> f32 as usize;
+        } else {
+            println!("[PB][BossBar] native fighter boss entry differs; Giga Bowser keeps his damage card");
         }
         A64InlineHook((text + HUD_SETUP) as _, hud_setup as _);
         A64InlineHook((text + HUD_UPDATE) as _, hud_update as _);
