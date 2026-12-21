@@ -4,7 +4,6 @@ use smash::app::lua_bind::*;
 use smash::app::sv_information;
 use smash::app::FighterUtil;
 use smash::lib::lua_const::*;
-use skyline::hooks::{getRegionAddress, Region};
 use smash::app::sv_animcmd;
 use smash::lua2cpp::{L2CAgentBase, L2CFighterCommon};
 use smash::phx::{Hash40, Vector3f};
@@ -483,9 +482,11 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
     }
 }
 
-/// Giga Bowser as a fighter wears costume slots c120 to c127, which Bosses/config.json makes as
-/// copies of c00 to c07. Bowser's Final Smash keeps c00 to c07, so a skin for one leaves the other
-/// alone.
+/// Giga Bowser's colors 1 to 8 wear PB's copies c120 to c127 (Bosses/config.json): they carry
+/// Bowser's voice bank for his taunts (his own c00 to c07 hang the match load with it) and keep
+/// him apart from Bowser's Final Smash. A color a skin mod changes wears its own c00 to c07
+/// instead, as ARCropolis can't put a skin's files into a copied slot (models crash). Colors past
+/// 8 are a skin mod's own c08 and up.
 pub const OWN_SLOTS: u8 = 120;
 
 /// The game's fighter set-up: x0 is the record a fighter is made from, its fighter kind (i8) at
@@ -511,17 +512,65 @@ const PORTRAIT_PATH_CODE: [u32; 8] = [
 
 const UI_CHARA_KOOPAG: u64 = smash::hash40("ui_chara_koopag");
 
-fn own_slot(kind: i32, costume: u8) -> Option<u8> {
-    (kind == *FIGHTER_KIND_KOOPAG && costume < 8).then(|| costume + OWN_SLOTS)
+/// Colors 0 to 7 (bit N) a skin mod changes, set at boot.
+static SKINNED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+
+/// Colors 0 to 7 with a folder `cN` under `fighter/koopag` in any enabled mod folder.
+fn skinned_colors(mods: &std::path::Path) -> u8 {
+    fn walk(dir: &std::path::Path, bits: &mut u8) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name();
+            match name.to_str().and_then(|n| n.strip_prefix("c0")).and_then(|n| n.parse::<u8>().ok()) {
+                Some(n) if n < 8 && name.len() == 3 => *bits |= 1 << n,
+                _ => walk(&entry.path(), bits),
+            }
+        }
+    }
+    let mut bits = 0;
+    for entry in std::fs::read_dir(mods).into_iter().flatten().flatten() {
+        // ARCropolis skips folders whose name starts with a dot.
+        if !entry.file_name().to_string_lossy().starts_with('.') {
+            walk(&entry.path().join("fighter/koopag"), &mut bits);
+        }
+    }
+    bits
+}
+
+fn own_slot(kind: i32, costume: u8, skinned: u8) -> Option<u8> {
+    (kind == *FIGHTER_KIND_KOOPAG && costume < 8 && skinned & 1 << costume == 0).then(|| costume + OWN_SLOTS)
+}
+
+fn portrait_color(ui_chara: u64, color: u32) -> Option<u32> {
+    let own = OWN_SLOTS as u32..OWN_SLOTS as u32 + 8;
+    (ui_chara & 0xFF_FFFF_FFFF == UI_CHARA_KOOPAG && own.contains(&color)).then(|| color - OWN_SLOTS as u32)
+}
+
+#[skyline::hook(offset = FIGHTER_SETUP, inline)]
+unsafe fn wear_own_slot(ctx: &skyline::hooks::InlineCtx) {
+    let record = ctx.registers[0].x() as *mut u8;
+    let skinned = SKINNED.get().copied().unwrap_or(0);
+    if let Some(slot) = own_slot(*record.add(8) as i8 as i32, *record.add(0x19), skinned) {
+        *record.add(0x19) = slot;
+    }
+}
+
+#[skyline::hook(offset = portrait_path().expect("checked by install"), inline)]
+unsafe fn own_slot_portrait(ctx: &mut skyline::hooks::InlineCtx) {
+    if let Some(color) = portrait_color(ctx.registers[0].x(), ctx.registers[1].w()) {
+        ctx.registers[1].set_w(color);
+    }
 }
 
 /// The records fighters are made from (FIGHTER_SETUP's x0), one per entry (13.0.5).
 const SETUP_RECORDS: usize = 0x52c5730;
 const SETUP_RECORD_SIZE: usize = 0x260;
 
-/// A Ditto's fighter is made from a copy of its thrower's record, and Bowser has no c120 (the game
-/// then reads a file that never loads). While a Ditto brings in his intro's Bowser (boss_intro),
-/// Giga Bowser's record keeps the same color in Bowser's slots: Some(true) if it changed,
+/// A Ditto's fighter is made from a copy of its thrower's record, and Bowser has only c00 to c07
+/// (on another slot the game reads a file that never loads). While a Ditto brings in his intro's
+/// Bowser (boss_intro), Giga Bowser's record keeps a color Bowser has: Some(true) if it changed,
 /// None if this entry's record is not his. `lend = false` puts his own back.
 pub(crate) unsafe fn lend_bowser_color(entry: usize, lend: bool) -> Option<bool> {
     if entry >= 8 || *crate::selection::TITLE_VERSION != (13, 0, 5) {
@@ -532,38 +581,26 @@ pub(crate) unsafe fn lend_bowser_color(entry: usize, lend: bool) -> Option<bool>
     if *record.add(8) as i8 as i32 != *FIGHTER_KIND_KOOPAG {
         return None;
     }
-    let lent = lent_color(*record.add(0x19), lend);
+    let own = &mut (*&raw mut OWN_COLOR)[entry];
+    let lent = match lend {
+        true => bowser_color(*record.add(0x19)).inspect(|_| *own = *record.add(0x19)),
+        false => (*record.add(0x19) < 8).then_some(*own),
+    };
     if let Some(c) = lent {
         *record.add(0x19) = c;
     }
     Some(lent.is_some())
 }
 
-fn lent_color(color: u8, lend: bool) -> Option<u8> {
-    match lend {
-        true => (OWN_SLOTS..OWN_SLOTS + 8).contains(&color).then(|| color - OWN_SLOTS),
-        false => (color < 8).then(|| color + OWN_SLOTS),
-    }
-}
+/// Giga Bowser's own slot, kept while his intro's Bowser borrows a color.
+static mut OWN_COLOR: [u8; 8] = [0; 8];
 
-fn portrait_color(ui_chara: u64, color: u32) -> Option<u32> {
-    let own = OWN_SLOTS as u32..OWN_SLOTS as u32 + 8;
-    (ui_chara & 0xFF_FFFF_FFFF == UI_CHARA_KOOPAG && own.contains(&color))
-        .then(|| color - OWN_SLOTS as u32)
-}
-
-#[skyline::hook(offset = FIGHTER_SETUP, inline)]
-unsafe fn wear_own_slot(ctx: &skyline::hooks::InlineCtx) {
-    let record = ctx.registers[0].x() as *mut u8;
-    if let Some(slot) = own_slot(*record.add(8) as i8 as i32, *record.add(0x19)) {
-        *record.add(0x19) = slot;
-    }
-}
-
-#[skyline::hook(offset = portrait_path().expect("checked by install"), inline)]
-unsafe fn own_slot_portrait(ctx: &mut skyline::hooks::InlineCtx) {
-    if let Some(color) = portrait_color(ctx.registers[0].x(), ctx.registers[1].w()) {
-        ctx.registers[1].set_w(color);
+/// PB's copies lend Bowser the same color; a skin mod's c08 and up lend Bowser's first.
+fn bowser_color(color: u8) -> Option<u8> {
+    match color {
+        OWN_SLOTS..=127 => Some(color - OWN_SLOTS),
+        8.. => Some(0),
+        _ => None,
     }
 }
 
@@ -619,8 +656,10 @@ pub fn install() {
         .acmd("sound_appeallwl", sound_appeal_lw, Priority::Low)
         .install();
 
+    let skinned = *SKINNED.get_or_init(|| skinned_colors(std::path::Path::new("sd:/ultimate/mods")));
+    println!("[PB][GigaBowser] colors on his own c00..c07 (skin mods): {skinned:#010b}");
     let matches = |offset: usize, code: &[u32]| unsafe {
-        let at = (getRegionAddress(Region::Text) as usize + offset) as *const u32;
+        let at = (skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize + offset) as *const u32;
         code.iter().enumerate().all(|(i, &word)| at.add(i).read() == word)
     };
     if !matches(FIGHTER_SETUP, &FIGHTER_SETUP_CODE) {
@@ -710,24 +749,45 @@ mod tests {
     }
 
     #[test]
-    fn giga_bowser_colors_wear_his_own_slots_and_keep_their_portraits() {
-        use super::{own_slot, portrait_color, OWN_SLOTS, UI_CHARA_KOOPAG};
+    fn giga_bowser_colors_wear_pb_copies_unless_a_skin_mod_changes_them() {
+        use super::{bowser_color, own_slot, portrait_color, skinned_colors, OWN_SLOTS, UI_CHARA_KOOPAG};
         use smash::lib::lua_const::*;
         let koopag = *FIGHTER_KIND_KOOPAG;
         for color in 0..8u8 {
-            let slot = own_slot(koopag, color).unwrap();
+            let slot = own_slot(koopag, color, 0).unwrap();
             assert_eq!(slot, OWN_SLOTS + color);
             // Tagged hash, as the game passes it.
             assert_eq!(portrait_color(0xc1005d << 40 | UI_CHARA_KOOPAG, slot as u32), Some(color as u32));
             assert_eq!(portrait_color(UI_CHARA_KOOPAG, color as u32), None);
+            // Lent to his intro's Bowser: the same color.
+            assert_eq!(bowser_color(slot), Some(color));
+            assert_eq!(bowser_color(color), None);
         }
-        // Already on his slots (results), another fighter, another fighter's portrait.
-        assert_eq!(own_slot(koopag, OWN_SLOTS), None);
-        assert_eq!(own_slot(*FIGHTER_KIND_KOOPA, 0), None);
-        // Lent to his intro's Bowser and given back.
-        assert_eq!(super::lent_color(OWN_SLOTS + 3, true), Some(3));
-        assert_eq!(super::lent_color(3, false), Some(OWN_SLOTS + 3));
-        assert_eq!(super::lent_color(3, true), None);
+        // A skinned color, a skin mod's own colors past 8, results (already moved), another fighter.
+        assert_eq!(own_slot(koopag, 6, 1 << 6), None);
+        assert_eq!(own_slot(koopag, 5, 1 << 6), Some(OWN_SLOTS + 5));
+        assert_eq!(own_slot(koopag, 8, 0), None);
+        assert_eq!(own_slot(koopag, OWN_SLOTS, 0), None);
+        assert_eq!(own_slot(*FIGHTER_KIND_KOOPA, 0, 0), None);
+        assert_eq!(portrait_color(UI_CHARA_KOOPAG, 8), None);
         assert_eq!(portrait_color(smash::hash40("ui_chara_koopa"), 120), None);
+        // Bowser lacks a skin mod's c08 and up: he borrows his first.
+        assert_eq!(bowser_color(8), Some(0));
+        assert_eq!(bowser_color(21), Some(0));
+
+        let mods = std::env::temp_dir().join(format!("pb_skinned_{}", std::process::id()));
+        for dir in [
+            "Dry/fighter/koopag/model/body/c06",
+            "Dry/fighter/koopag/model/body/c08",
+            "Moveset/fighter/koopag/motion/body/c00",
+            ".Off/fighter/koopag/model/body/c01",
+            "Bowser/fighter/koopa/model/body/c02",
+            "Odd/fighter/koopag/model/body/c003",
+        ] {
+            std::fs::create_dir_all(mods.join(dir)).unwrap();
+        }
+        assert_eq!(skinned_colors(&mods), 1 << 6 | 1);
+        std::fs::remove_dir_all(&mods).unwrap();
+        assert_eq!(skinned_colors(&mods), 0);
     }
 }

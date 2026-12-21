@@ -298,7 +298,7 @@ unsafe fn transform(frames: u32) {
                 Transform::Files(frames)
             }
             Transform::Files(_) if camera_loaded(ditto) => {
-                // A Bowser copied from a record still on c120+ loads files that never come.
+                // A Bowser copied from a record on a slot he lacks (c08+, c120+) loads files that never come.
                 match crate::gigabowser::lend_bowser_color(n, true) {
                     Some(lent) => {
                         (*&raw mut LENT)[n] = lent;

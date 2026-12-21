@@ -2376,7 +2376,9 @@ fn apply_giga_bowser_css_options(
     }
     if !condensed_enabled {
         // Koopag already has native c00..c07; keep his own name/layout maps.
-        patch_u8_field(charroot, to_hash40("color_num"), 8);
+        // A skin mod that gives him more colors (c08 and up) keeps them.
+        let colors = read_u8_field(charroot, to_hash40("color_num")).unwrap_or(0).max(8);
+        patch_u8_field(charroot, to_hash40("color_num"), colors);
     }
 }
 
@@ -4752,6 +4754,12 @@ mod condensed_css_tests {
                 assert_eq!(row, expected, "repeated callbacks must be idempotent");
             }
         }
+
+        // A skin mod's extra colors stay.
+        let mut row = native.clone();
+        patch_u8_field(&mut row, to_hash40("color_num"), 22);
+        apply_giga_bowser_css_options(&mut row, true, false);
+        assert_eq!(read_u8_field(&row, to_hash40("color_num")), Some(22));
     }
 
     #[test]
