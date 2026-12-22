@@ -543,9 +543,25 @@ fn own_slot(kind: i32, costume: u8, skinned: u8) -> Option<u8> {
     (kind == *FIGHTER_KIND_KOOPAG && costume < 8 && skinned & 1 << costume == 0).then(|| costume + OWN_SLOTS)
 }
 
-fn portrait_color(ui_chara: u64, color: u32) -> Option<u32> {
-    let own = OWN_SLOTS as u32..OWN_SLOTS as u32 + 8;
-    (ui_chara & 0xFF_FFFF_FFFF == UI_CHARA_KOOPAG && own.contains(&color)).then(|| color - OWN_SLOTS as u32)
+/// The image kinds the game has no portrait of his for. PB ships its own as
+/// `chara_N_koopag_120`: under the usual `_00` they conflicted with every skin mod's.
+const OWN_PORTRAITS: [u32; 3] = [2, 4, 7];
+
+extern "C" {
+    /// ARCropolis: false when neither the game nor an enabled mod has the file.
+    fn arcrop_get_decompressed_size(hash: u64, out_size: &mut usize) -> bool;
+}
+
+/// The color of the portrait to show: this one's, else his first, else PB's.
+fn portrait_color(ui_chara: u64, color: u32, kind: u32, exists: impl Fn(u32) -> bool) -> Option<u32> {
+    if ui_chara & 0xFF_FFFF_FFFF != UI_CHARA_KOOPAG {
+        return None;
+    }
+    let own = OWN_SLOTS as u32;
+    let usual = if (own..own + 8).contains(&color) { color - own } else { color };
+    let shown = [usual, 0].into_iter().find(|&c| exists(c));
+    let path = shown.unwrap_or(if OWN_PORTRAITS.contains(&kind) { own } else { usual });
+    (path != color).then_some(path)
 }
 
 #[skyline::hook(offset = FIGHTER_SETUP, inline)]
@@ -559,8 +575,37 @@ unsafe fn wear_own_slot(ctx: &skyline::hooks::InlineCtx) {
 
 #[skyline::hook(offset = portrait_path().expect("checked by install"), inline)]
 unsafe fn own_slot_portrait(ctx: &mut skyline::hooks::InlineCtx) {
-    if let Some(color) = portrait_color(ctx.registers[0].x(), ctx.registers[1].w()) {
+    let kind = ctx.registers[2].w();
+    let exists = |color: u32| {
+        let path = format!("ui/replace/chara/chara_{kind}/chara_{kind}_koopag_{color:02}.bntx");
+        arcrop_get_decompressed_size(smash::hash40(&path), &mut 0)
+    };
+    if let Some(color) = portrait_color(ctx.registers[0].x(), ctx.registers[1].w(), kind, exists) {
         ctx.registers[1].set_w(color);
+    }
+}
+
+/// Where the game asks if a file in a fighter's effect folder is the `.eff` to use (13.0.5). It
+/// takes the first, and ARCropolis lists a skin's `ef_koopag_cNN.eff` before his own: the match
+/// load then reads a file that never loads. One Slot Effects, which gives each color its own,
+/// replaces this code, so ours stays off with it.
+const EFFECT_FILE_CHECK: usize = 0x356064c;
+const EFFECT_FILE_CHECK_CODE: [u32; 7] = [
+    0xf9400d08, 0xd29b12a9, 0xf2a4c569, 0xf2c00069, 0x92409d08, 0xca090108, 0xb40145c8,
+];
+static COLOR_EFFECTS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+
+fn is_color_effect(file_name: u64) -> bool {
+    let names = || (0..256).map(|c| smash::hash40(&format!("ef_koopag_c{c:02}.eff"))).collect();
+    COLOR_EFFECTS.get_or_init(names).contains(&(file_name & 0xFF_FFFF_FFFF))
+}
+
+#[skyline::hook(offset = EFFECT_FILE_CHECK, inline)]
+unsafe fn skip_color_effects(ctx: &mut skyline::hooks::InlineCtx) {
+    // x8: the file's path, folder, name and extension. An empty extension is not `eff`.
+    static NOT_EFF: [u64; 4] = [0; 4];
+    if is_color_effect(*(ctx.registers[8].x() as *const u64).add(2)) {
+        ctx.registers[8].set_x(NOT_EFF.as_ptr() as u64);
     }
 }
 
@@ -662,6 +707,11 @@ pub fn install() {
         let at = (skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize + offset) as *const u32;
         code.iter().enumerate().all(|(i, &word)| at.add(i).read() == word)
     };
+    if matches(EFFECT_FILE_CHECK, &EFFECT_FILE_CHECK_CODE) {
+        skyline::install_hook!(skip_color_effects);
+    } else {
+        println!("[PB][GigaBowser] effect file check differs (One Slot Effects?); per-color effects left to it");
+    }
     if !matches(FIGHTER_SETUP, &FIGHTER_SETUP_CODE) {
         println!("[PB][GigaBowser] fighter set-up code differs; own costume slots off");
         return;
@@ -749,6 +799,16 @@ mod tests {
     }
 
     #[test]
+    fn only_per_color_effect_files_are_skipped() {
+        for name in ["ef_koopag_c00.eff", "ef_koopag_c17.eff", "ef_koopag_c127.eff"] {
+            assert!(super::is_color_effect(0xAB << 40 | smash::hash40(name)), "{name}");
+        }
+        for name in ["ef_koopag.eff", "ef_koopa_c17.eff", "ef_koopag_c17.effno"] {
+            assert!(!super::is_color_effect(smash::hash40(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn giga_bowser_colors_wear_pb_copies_unless_a_skin_mod_changes_them() {
         use super::{bowser_color, own_slot, portrait_color, skinned_colors, OWN_SLOTS, UI_CHARA_KOOPAG};
         use smash::lib::lua_const::*;
@@ -757,8 +817,8 @@ mod tests {
             let slot = own_slot(koopag, color, 0).unwrap();
             assert_eq!(slot, OWN_SLOTS + color);
             // Tagged hash, as the game passes it.
-            assert_eq!(portrait_color(0xc1005d << 40 | UI_CHARA_KOOPAG, slot as u32), Some(color as u32));
-            assert_eq!(portrait_color(UI_CHARA_KOOPAG, color as u32), None);
+            assert_eq!(portrait_color(0xc1005d << 40 | UI_CHARA_KOOPAG, slot as u32, 1, |_| true), Some(color as u32));
+            assert_eq!(portrait_color(UI_CHARA_KOOPAG, color as u32, 1, |_| true), None);
             // Lent to his intro's Bowser: the same color.
             assert_eq!(bowser_color(slot), Some(color));
             assert_eq!(bowser_color(color), None);
@@ -769,8 +829,14 @@ mod tests {
         assert_eq!(own_slot(koopag, 8, 0), None);
         assert_eq!(own_slot(koopag, OWN_SLOTS, 0), None);
         assert_eq!(own_slot(*FIGHTER_KIND_KOOPA, 0, 0), None);
-        assert_eq!(portrait_color(UI_CHARA_KOOPAG, 8), None);
-        assert_eq!(portrait_color(smash::hash40("ui_chara_koopa"), 120), None);
+        assert_eq!(portrait_color(UI_CHARA_KOOPAG, 8, 1, |_| true), None);
+        assert_eq!(portrait_color(smash::hash40("ui_chara_koopa"), 120, 1, |_| true), None);
+        // A color without a portrait shows his first, or PB's where nothing has that one either.
+        assert_eq!(portrait_color(UI_CHARA_KOOPAG, 121, 4, |c| c == 0), Some(0));
+        assert_eq!(portrait_color(UI_CHARA_KOOPAG, 0, 4, |c| c == 0), None);
+        assert_eq!(portrait_color(UI_CHARA_KOOPAG, 0, 4, |_| false), Some(120));
+        assert_eq!(portrait_color(UI_CHARA_KOOPAG, 5, 4, |_| false), Some(120));
+        assert_eq!(portrait_color(UI_CHARA_KOOPAG, 5, 9, |_| false), None);
         // Bowser lacks a skin mod's c08 and up: he borrows his first.
         assert_eq!(bowser_color(8), Some(0));
         assert_eq!(bowser_color(21), Some(0));

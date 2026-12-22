@@ -5674,12 +5674,14 @@ mod condensed_css_tests {
             .expect("missing ARCropolis mod manifest");
 
         for relative_path in [
-            "ui/replace/chara/chara_2/chara_2_koopag_00.bntx",
-            "ui/replace/chara/chara_4/chara_4_koopag_00.bntx",
-            "ui/replace/chara/chara_7/chara_7_koopag_00.bntx",
+            "ui/replace/chara/chara_2/chara_2_koopag_120.bntx",
+            "ui/replace/chara/chara_4/chara_4_koopag_120.bntx",
+            "ui/replace/chara/chara_7/chara_7_koopag_120.bntx",
         ] {
             assert!(root.join("Bosses").join(relative_path).is_file());
             assert_manifest_path_once(&manifest, relative_path);
+            // Skin mods ship this one: a copy here conflicts with theirs.
+            assert!(!root.join("Bosses").join(relative_path.replace("_120", "_00")).exists());
         }
 
         for family in [1, 2, 3, 4] {
