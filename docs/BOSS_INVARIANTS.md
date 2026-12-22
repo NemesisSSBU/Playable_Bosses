@@ -1,4 +1,4 @@
-# Boss Invariants
+# Boss Invariants (Purely for debugging purposes)
 
 This file defines the runtime rules that must not regress.
 
