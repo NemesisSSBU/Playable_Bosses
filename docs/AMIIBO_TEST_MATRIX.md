@@ -1,4 +1,4 @@
-# Amiibo Test Matrix
+# Amiibo Test Matrix (Purely for debugging purposes)
 
 On December 5, 2026, Master Hand was tested as a virtual Figure Player in
 Ryujinx 1.4.0, SSBU 13.0.5, Smashline 1.6.8. He lost one 150-HP stamina
