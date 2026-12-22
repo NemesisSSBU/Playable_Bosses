@@ -1,4 +1,4 @@
-# SSBU 13.0.5 Bring-Up
+# SSBU 13.0.5 Bring-Up (Purely for debugging purposes)
 
 Status: limited test build, not full 13.0.5 support. Boot was confirmed by the
 2026-09-09 user log; the latest 2026-09-10 user report confirms both human and
