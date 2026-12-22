@@ -1,4 +1,4 @@
-# Regression Matrix
+# Regression Matrix (Purely for debugging purposes)
 
 This is the minimum regression pass for lifecycle, control, respawn, and result changes.
 
