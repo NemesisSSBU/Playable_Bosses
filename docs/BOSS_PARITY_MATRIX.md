@@ -1,4 +1,4 @@
-# Boss Runtime Parity Matrix
+# Boss Runtime Parity Matrix (Purely for debugging purposes)
 
 This matrix is intentionally conservative. `PASS` requires runtime evidence
 from the current build. Static code or a successful compile is not a runtime
