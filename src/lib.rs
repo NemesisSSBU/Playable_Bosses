@@ -354,11 +354,13 @@ unsafe fn first_host_frame(host: *mut smash::app::BattleObjectModuleAccessor) {
     if host.is_null() {
         return;
     }
+    boss_helpers::note_rule(host);
     let bit = host_bit(host);
     if STARTED_HOSTS.fetch_and(!bit, core::sync::atomic::Ordering::Relaxed) & bit == 0 {
         return;
     }
     let entry = boss_helpers::entry_id(host);
+    selection::capture_setup_record(entry);
     // Record the native host start, never create or inspect battle items here.
     boss_hud::start_entry(entry, (*host).battle_object_id);
     party::reset(entry);
@@ -485,6 +487,9 @@ unsafe fn reset_stale_match_generation_if_new_round(
     };
     clear_classic_clear_camera_anchor(entry, reset_reason);
     boss_helpers::start_round(entry, module_accessor, fresh_retry_idle);
+    if fresh_retry_idle || pause_retry_wait {
+        boss_helpers::remove_last_try(entry);
+    }
 
     let previous_phase = lifecycle_phase_name(BOSS_LIFECYCLE_PHASE[entry]);
     let reset_runtime =
@@ -1694,7 +1699,12 @@ extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
             // Human bosses took any Smash Ball above; a CPU boss's charge is
             // dropped so its hidden Mario never runs Mario Finale.
             if boss_helpers::is_hidden_host(module_accessor) {
+                if boss_helpers::is_operation_cpu_entry(boss_helpers::fighter_manager(), entry) {
+                    final_smash::none(module_accessor, entry);
+                }
                 WorkModule::off_flag(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLAG_FINAL);
+                // The game's damage smoke goes by percent; a boss's portrait already smokes by HP.
+                WorkModule::on_flag(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLAG_SUPPRESS_WEAKEN_EFFECT);
                 boss_helpers::return_shared_stock(module_accessor);
             }
             hud.observe_mario(module_accessor, stage_id);

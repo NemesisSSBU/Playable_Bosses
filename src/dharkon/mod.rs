@@ -1048,7 +1048,8 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             ControlModule::get_stick_y(module_accessor),
                         );
                         crate::aim::tick(ENTRY_ID, fighter.lua_state_agent, module_accessor, boss_boma, !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID));
-                        if RAGE_RETURN[ENTRY_ID].update(boss_boma, !DEAD && IS_ANGRY[ENTRY_ID], false) {
+                        if RAGE_RETURN[ENTRY_ID].update(boss_boma, !DEAD, false) {
+                            IS_ANGRY[ENTRY_ID] = true; // also when the game started it
                             CONTROLLABLE = false;
                             return;
                         }

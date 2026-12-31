@@ -248,6 +248,44 @@ unsafe fn give_color_back(n: usize) {
     }
 }
 
+/// A picked boss makes an entrance in this battle: any boss, but Galeem and Dharkon only as
+/// a pair on one team.
+unsafe fn boss_battle() -> bool {
+    use crate::selection::{is_selected_css_boss, selected_css_boss_selector_id};
+    let manager = crate::boss_helpers::fighter_manager();
+    if manager.is_null() {
+        return false;
+    }
+    // One bit per team.
+    let (mut light, mut dark) = (0u32, 0u32);
+    for entry in 0..FighterManager::entry_count(manager).clamp(0, 8) {
+        let fe = FighterManager::get_fighter_entry(manager, smash::app::FighterEntryID(entry))
+            as *mut smash::app::FighterEntry;
+        if fe.is_null() {
+            continue;
+        }
+        let Some(boma) = fighter(FighterEntry::current_fighter_id(fe) as u32) else {
+            continue;
+        };
+        let kind = smash::app::utility::get_kind(&mut *boma);
+        if kind == *FIGHTER_KIND_KOOPAG {
+            return true;
+        }
+        if kind != *FIGHTER_KIND_MARIO || selected_css_boss_selector_id(boma).is_none() {
+            continue;
+        }
+        let team = 1u32.wrapping_shl(TeamModule::team_no(boma) as u32);
+        if is_selected_css_boss(boma, *ITEM_KIND_KIILA) {
+            light |= team;
+        } else if is_selected_css_boss(boma, *ITEM_KIND_DARZ) {
+            dark |= team;
+        } else {
+            return true;
+        }
+    }
+    light & dark != 0
+}
+
 /// Holds an entry on its first frame, silent.
 unsafe fn pause_entry(boma: *mut smash::app::BattleObjectModuleAccessor) {
     MotionModule::set_frame(boma, 0.0, false);
@@ -629,7 +667,8 @@ unsafe extern "C" fn seq_init(ctx: &mut InlineCtx) {
     *&raw mut TRANSFORM = [Transform::Idle; 8];
     *&raw mut LENT = [false; 8];
     crate::roster_summon::forget_stand_ins();
-    music(!ours);
+    // Silencing it with no entrance to come cut the music for a moment before every battle.
+    music(!(ours && boss_battle()));
 }
 
 #[skyline::hook(offset = SEQ_UPDATE)]

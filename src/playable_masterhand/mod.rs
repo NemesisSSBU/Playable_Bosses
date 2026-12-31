@@ -1054,6 +1054,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             }
                             WorkModule::set_float(boss_boma, 999.0, *ITEM_INSTANCE_WORK_FLOAT_HP);
                         }
+                        crate::final_smash::none(module_accessor, ENTRY_ID);
                         // println!("RATE: {}", MotionModule::rate(boss_boma));
                         JostleModule::set_status(module_accessor, false);
                     }

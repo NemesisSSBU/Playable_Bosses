@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use core::sync::atomic::{AtomicBool, Ordering};
 use skyline::nn::ro::LookupSymbol;
 use smash::app::lua_bind::*;
 use smash::app::sv_battle_object;
@@ -1222,6 +1223,26 @@ const NO_ATTACKER: u32 = 0x5000_0000;
 static mut SUDDEN_DEATH: [(u8, u16); 8] = [(0, 0); 8];
 static mut SUDDEN_DEATH_HIT: [bool; 8] = [false; 8];
 
+/// Continue in a Classic boss round keeps the round's items, and with them the boss the player
+/// just lost with: a second Master Hand stood beside the new one, one more each try.
+pub unsafe fn remove_last_try(entry: usize) {
+    let manager = item_manager();
+    if manager.is_null() {
+        return;
+    }
+    let ring = std::mem::replace(&mut (*(&raw mut ACQUIRED))[entry.min(7)], [(0, 0); 4]);
+    for (id, kind) in ring.into_iter().filter(|old| old.0 != 0) {
+        // Only an item that is still there and still that boss: a new round reuses ids.
+        if smash::app::sv_battle_object::is_active(id)
+            && smash::app::utility::get_kind(&mut *smash::app::sv_battle_object::module_accessor(id)) == kind
+            && !(*(&raw const ACQUIRED)).iter().any(|other| other[0].0 == id)
+        {
+            crate::boss_log!("[PB][BossItem] entry={} removed 0x{:x} kind={} left from the last try", entry, id, kind);
+            ItemManager::remove_item_from_id(manager, id);
+        }
+    }
+}
+
 /// Call once per new round. Sudden Death restarts the match with every fighter at 300%, and the
 /// boss items it brings back register hits but never lose HP (13.0.5), so two bosses fought on
 /// at full HP for good.
@@ -1231,10 +1252,6 @@ pub unsafe fn start_round(entry: usize, host: *mut BattleObjectModuleAccessor, r
         retry && DamageModule::damage(host, 0) > 0.0 && !smash::app::FighterUtil::is_hp_mode(host);
     SUDDEN_DEATH[e] = (sudden_death as u8, 0);
     SUDDEN_DEATH_HIT[e] = false;
-    if sudden_death {
-        // The old items are gone; a new one has no attacker until it is hit.
-        (*(&raw mut ACQUIRED))[e] = [(0, 0); 4];
-    }
 }
 
 pub unsafe fn in_sudden_death(entry: usize) -> bool {
@@ -1774,8 +1791,32 @@ pub unsafe fn request_hidden_host_stock_drain(
         );
         suppress_boss_mario_death_voice(module_accessor);
     }
-    if stock_count_entry(fighter_manager, entry_id) == 0 {
+    if stock_count_entry(fighter_manager, entry_id) == 0 && !time_match() {
         *stop = true;
+    }
+}
+
+static TIME_MATCH: AtomicBool = AtomicBool::new(false);
+
+/// This battle has the Time rule (see `note_rule`).
+pub fn time_match() -> bool {
+    TIME_MATCH.load(Ordering::Relaxed)
+}
+
+/// Every frame of a boss host. At GO every fighter has a stock left, except in a Time match,
+/// where the count stays 0 (13.0.5).
+pub unsafe fn note_rule(host: *mut BattleObjectModuleAccessor) {
+    static WAITING: AtomicBool = AtomicBool::new(true);
+    if host.is_null() {
+        return;
+    }
+    if !smash::app::sv_information::is_ready_go() {
+        WAITING.store(true, Ordering::Relaxed);
+    } else if WAITING.swap(false, Ordering::Relaxed) {
+        let time = crate::roster_summon::regular()
+            && !smash::app::smashball::is_training_mode()
+            && stock_count_entry(fighter_manager(), entry_id(host)) == 0;
+        TIME_MATCH.store(time, Ordering::Relaxed);
     }
 }
 
@@ -1809,7 +1850,7 @@ unsafe fn stock_field(fighter_manager: *mut FighterManager, entry_id: usize) -> 
 /// With `BOSS_RESPAWN` they keep their stocks: on 2026-12-17 (13.0.5) both were
 /// reborn, alone, together and as one team, and the match ended after the last.
 pub unsafe fn spend_hidden_host_spare_stocks(fighter_manager: *mut FighterManager, entry_id: usize) {
-    if crate::config::CONFIG.options.boss_respawn.unwrap_or(false) {
+    if crate::config::bosses_come_back() {
         return;
     }
     if let Some(stock) = stock_field(fighter_manager, entry_id).filter(|&stock| *stock > 1) {
@@ -1823,7 +1864,7 @@ pub unsafe fn return_shared_stock(host: *mut BattleObjectModuleAccessor) {
     static mut OUT: [bool; 8] = [false; 8];
     static mut SEEN: [[u32; 8]; 8] = [[0; 8]; 8];
     let (manager, entry) = (fighter_manager(), entry_id(host));
-    if entry >= 8 || !smash::app::sv_information::is_ready_go() || crate::config::CONFIG.options.boss_respawn.unwrap_or(false) {
+    if entry >= 8 || !smash::app::sv_information::is_ready_go() || crate::config::bosses_come_back() {
         if entry < 8 {
             OUT[entry] = false;
         }

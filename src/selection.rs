@@ -1232,17 +1232,7 @@ unsafe fn capture_fighter_load(ctx: &skyline::hooks::InlineCtx) {
     } else {
         0
     };
-    let applied = capture_fighter_load_selection(
-        entry,
-        raw_hash,
-        &mut *std::ptr::addr_of_mut!(CACHED_BOSS_UI_HASH_BY_ENTRY),
-        &mut *std::ptr::addr_of_mut!(CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY),
-    );
-    if applied {
-        WOL_PREVIEW_UI_HASH_BY_ENTRY[entry] = CACHED_BOSS_UI_HASH_BY_ENTRY[entry];
-        LAST_STARTED_BOSS_UI_HASH_BY_ENTRY[entry] = 0;
-        ROUND_CONTINUATION_BOSS_UI_HASH_BY_ENTRY[entry] = 0;
-    }
+    let applied = apply_fighter_load(entry, raw_hash);
     PENDING_FIGHTER_LOAD_BOUNDARY[entry] = enabled && raw_hash & HASH40_MASK != 0;
     SQUAD_FIGHTER_IDS[entry] = None;
     SQUAD_HOSTS_SEEN[entry] = 0;
@@ -1255,6 +1245,82 @@ unsafe fn capture_fighter_load(ctx: &skyline::hooks::InlineCtx) {
         applied,
         enabled,
         slot_kind
+    );
+}
+
+unsafe fn apply_fighter_load(entry: usize, raw_hash: u64) -> bool {
+    let applied = capture_fighter_load_selection(
+        entry,
+        raw_hash,
+        &mut *std::ptr::addr_of_mut!(CACHED_BOSS_UI_HASH_BY_ENTRY),
+        &mut *std::ptr::addr_of_mut!(CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY),
+    );
+    if applied {
+        WOL_PREVIEW_UI_HASH_BY_ENTRY[entry] = CACHED_BOSS_UI_HASH_BY_ENTRY[entry];
+        LAST_STARTED_BOSS_UI_HASH_BY_ENTRY[entry] = 0;
+        ROUND_CONTINUATION_BOSS_UI_HASH_BY_ENTRY[entry] = 0;
+    }
+    applied
+}
+
+/// Whether a record names a boss, or Mario himself, other than the one in use.
+fn is_new_pick(raw_hash: u64, cached: u64, preview: u64) -> bool {
+    normalize_known_ui_hash_candidate(raw_hash).is_some_and(|hash| {
+        let boss = if is_boss_css_hash(hash) { hash } else { 0 };
+        boss != cached || boss != preview
+    })
+}
+
+/// The record an entry's fighter is made from, in every mode: raw ui hash, kind (+8), costume
+/// (+0x19). The name `detect_character_name` reads is in it too, so its address gives the older
+/// versions' records.
+pub(crate) unsafe fn setup_record(entry: usize) -> Option<*mut u8> {
+    const NAME_BASE: usize = 0x28;
+    if entry >= MAX_FIGHTERS {
+        return None;
+    }
+    let first = match *TITLE_VERSION {
+        (13, 0, 5) => 0x52C5730,
+        version => detected_character_name_offset(version)? as usize - NAME_BASE,
+    };
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    Some((text + first + entry * DETECT_CHARACTER_NAME_ENTRY_STRIDE as usize) as *mut u8)
+}
+
+/// Replays and the World of Light map make their fighters without the loader hooked above, so
+/// the last match's boss stood in for the right one. Called on a host's first frame. Fighters
+/// that join after GO (a Ditto's copy has its thrower's record) are not picks; on the map it
+/// is always after GO.
+pub(crate) unsafe fn capture_setup_record(entry: usize) {
+    let stage = smash::app::stage::get_stage_id();
+    if entry >= MAX_FIGHTERS
+        || PENDING_FIGHTER_LOAD_BOUNDARY[entry]
+        || (sv_information::is_ready_go() && stage != crate::boss_helpers::STAGE_ID_BOSS_PREVIEW)
+        || stage == crate::boss_helpers::STAGE_ID_RESULT
+        || stage == crate::boss_helpers::STAGE_ID_AMIIBO_PREVIEW
+    {
+        return;
+    }
+    let Some(record) = setup_record(entry) else { return };
+    let raw_hash = std::ptr::read(record as *const u64);
+    // The same boss again (Retry, Continue): keep what else is known about the pick.
+    if !is_new_pick(raw_hash, CACHED_BOSS_UI_HASH_BY_ENTRY[entry], WOL_PREVIEW_UI_HASH_BY_ENTRY[entry]) {
+        return;
+    }
+    // Mario in a replay is Mario: the saved pick only stands in for him in Spirits.
+    if !crate::boss_helpers::is_boss_preview_stage(stage)
+        && CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY[entry]
+            == OpaqueSelectionCacheOrigin::RestoredPersistedSelection
+    {
+        CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY[entry] = OpaqueSelectionCacheOrigin::None;
+    }
+    apply_fighter_load(entry, raw_hash);
+    crate::boss_log!(
+        "[PB][SetupRecord] entry={} stage=0x{:x} raw=0x{:x} boss=0x{:010x}",
+        entry,
+        stage,
+        raw_hash,
+        CACHED_BOSS_UI_HASH_BY_ENTRY[entry]
     );
 }
 
@@ -1971,6 +2037,32 @@ unsafe fn npad_style_buttons(id: u32) -> (u64, u32, u32) {
     (buttons, l_trigger, r_trigger)
 }
 
+/// Left and right stick of the pad playing `entry`, -1 to 1, for game versions where `aim` has
+/// no place to read them from. shortcut: takes player N to be on pad N, and a replay follows the
+/// viewer's pad; find `aim::map_inputs`'s two offsets for a version to fix both there.
+pub(crate) unsafe fn pad_sticks(entry: usize) -> [(f32, f32); 2] {
+    let unit = |x: i32, y: i32| (x as f32 / 32767.0, y as f32 / 32767.0);
+    for id in npad_ids_for_entry(entry).into_iter().flatten() {
+        let style = GetNpadStyleSet(&id).flags;
+        let mut state = npad_empty_state();
+        if style & NPAD_STYLE_GC != 0 {
+            let mut gc = NpadGcState::default();
+            GetNpadGcState(&mut gc, &id);
+            return [unit(gc.LStickX, gc.LStickY), unit(gc.RStickX, gc.RStickY)];
+        } else if style & NPAD_STYLE_FULLKEY != 0 {
+            GetNpadFullKeyState(&mut state, &id);
+        } else if style & NPAD_STYLE_HANDHELD != 0 {
+            GetNpadHandheldState(&mut state, &id);
+        } else if style & NPAD_STYLE_JOYDUAL != 0 {
+            GetNpadJoyDualState(&mut state, &id);
+        } else {
+            continue;
+        }
+        return [unit(state.LStickX, state.LStickY), unit(state.RStickX, state.RStickY)];
+    }
+    [(0.0, 0.0); 2]
+}
+
 #[inline(always)]
 unsafe fn npad_shield_held(entry: usize) -> bool {
     for id in npad_ids_for_entry(entry).into_iter().flatten() {
@@ -2461,16 +2553,7 @@ pub unsafe fn follow_squad_turn(module_accessor: *mut BattleObjectModuleAccessor
         return;
     };
     SQUAD_TURN_RAW[idx] = raw_hash;
-    if capture_fighter_load_selection(
-        idx,
-        raw_hash,
-        &mut *std::ptr::addr_of_mut!(CACHED_BOSS_UI_HASH_BY_ENTRY),
-        &mut *std::ptr::addr_of_mut!(CACHED_BOSS_UI_HASH_ORIGIN_BY_ENTRY),
-    ) {
-        WOL_PREVIEW_UI_HASH_BY_ENTRY[idx] = CACHED_BOSS_UI_HASH_BY_ENTRY[idx];
-        LAST_STARTED_BOSS_UI_HASH_BY_ENTRY[idx] = 0;
-        ROUND_CONTINUATION_BOSS_UI_HASH_BY_ENTRY[idx] = 0;
-    }
+    apply_fighter_load(idx, raw_hash);
     crate::boss_log!(
         "[PB][SquadTurn] entry={} host={} object=0x{:x} raw=0x{:x} boss=0x{:010x}",
         idx,
@@ -3185,6 +3268,18 @@ mod fighter_load_selection_tests {
             ConfirmedFighterLoad,
             "named_mario_selection"
         ));
+    }
+
+    #[test]
+    fn a_setup_record_counts_only_when_it_names_someone_else() {
+        // The raw value from a real WOL Master Hand replay, played after a Crazy Hand match.
+        let (wol, crazy) = (UI_CHARA_MEWTWO_MASTERHAND_HASH, UI_CHARA_CRAZYHAND_HASH);
+        assert!(is_new_pick(0xc100611aa4af9031, crazy, crazy));
+        assert!(is_new_pick(0xc100611aa4af9031, wol, crazy), "the map shows the old boss");
+        assert!(!is_new_pick(0xc100611aa4af9031, wol, wol), "Retry, Continue");
+        assert!(is_new_pick(UI_CHARA_MARIO_HASH, crazy, crazy), "a plain Mario replay");
+        assert!(!is_new_pick(UI_CHARA_MARIO_HASH, 0, 0));
+        assert!(!is_new_pick(0xc1ffff0000000000, crazy, crazy), "an empty record says nothing");
     }
 
     #[test]

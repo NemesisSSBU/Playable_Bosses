@@ -72,6 +72,24 @@ struct FinderShrink {
 static mut CONTROL_SPEED_MUL: f32 = 2.0;
 static mut CONTROL_SPEED_MUL_2: f32 = 0.05;
 
+/// One axis of the hands' flight: speed gathers toward the stick, and coasts away when it is let go.
+fn drift(speed: f32, stick: f32, top: f32, ease: f32) -> f32 {
+    if stick == 0.0 {
+        speed - speed.clamp(-ease, ease)
+    } else if speed * stick < 0.0 || speed.abs() < (stick * top).abs() {
+        speed + stick * top * ease
+    } else {
+        speed
+    }
+}
+
+/// How far Master Hand drifts this frame during a move, carrying on from his flight and back into it.
+pub(crate) unsafe fn drift_master(entry: usize, stick: (f32, f32)) -> (f32, f32) {
+    CONTROLLER_X_MASTER[entry] = drift(CONTROLLER_X_MASTER[entry], stick.0, CONTROL_SPEED_MUL, CONTROL_SPEED_MUL_2);
+    CONTROLLER_Y_MASTER[entry] = drift(CONTROLLER_Y_MASTER[entry], stick.1, CONTROL_SPEED_MUL, CONTROL_SPEED_MUL_2);
+    (CONTROLLER_X_MASTER[entry] * 0.75, CONTROLLER_Y_MASTER[entry] * 0.75)
+}
+
 static mut MASTER_X_POS: [f32; 8] = [0.0; 8];
 static mut MASTER_Y_POS: [f32; 8] = [0.0; 8];
 static mut MASTER_Z_POS: [f32; 8] = [0.0; 8];
@@ -98,9 +116,6 @@ static mut Y_POS: [f32; 8] = [0.0; 8];
 static mut MASTER_TEAM: [u64; 8] = [99; 8];
 static mut MASTER_LAST_IRON_BALL_ID: [u32; 8] = [0; 8];
 static mut MASTER_IRON_BALL_IDS: [[u32; 4]; 8] = [[0; 4]; 8];
-static mut MASTER_IRON_BALL_OFFSTAGE_FRAMES: [i32; 8] = [0; 8];
-static mut MASTER_IRON_BALL_SMOOTH_CANCEL: [bool; 8] = [false; 8];
-static mut MASTER_IRON_BALL_PURGE_LEFT: [i32; 8] = [0; 8];
 static mut ITEM_MANAGER_ADDR: usize = 0;
 static mut MASTER_KENZAN_SPAWNED: [bool; 8] = [false; 8];
 
@@ -388,10 +403,7 @@ const CRAZY_KUMO_GROUND_CLEARANCE: f32 = 0.1;
 const CRAZY_KUMO_VERTICAL_STEP_PER_MOTION_FRAME: f32 = 6.0;
 const CRAZY_KUMO_HITBOX_EARLY_CLEAR_FRAMES: f32 = 6.0;
 const CRAZY_NOTAUTSU_GROUND_CLEARANCE: f32 = 10.0;
-const MASTER_IRON_BALL_OFFSTAGE_LIMIT: i32 = 30;
-const MASTER_IRON_BALL_END_TAIL_FRAMES: f32 = 40.0;
 const MASTER_IRON_BALL_TRACK_MAX: usize = 4;
-const MASTER_IRON_BALL_PURGE_DURATION: i32 = 12;
 const CRAZY_KUMO_END_TAIL_FRAMES: f32 = 45.0;
 const FINDER_COOLDOWN_DURATION: i32 = 240;
 // Frames for the handshake: Master Hand flies to its spot before both enter Finder.
@@ -1717,7 +1729,10 @@ unsafe fn drive_hand_team_native_pair(master_entry: usize) {
         }
         if MotionModule::rate(master_boma) != master_rate {
             MotionModule::set_rate(master_boma, master_rate);
-            smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(master_boma, master_rate);
+            // A script stopped at rate 0 never runs again: the finger beam then missed its own end.
+            if master_rate != 0.0 {
+                smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(master_boma, master_rate);
+            }
         }
     }
     match step {
@@ -3090,9 +3105,6 @@ unsafe fn reset_master_runtime_for_spawn() {
     MULTIPLE_BULLETS[ENTRY_ID] = 0;
     MASTER_LAST_IRON_BALL_ID[ENTRY_ID] = 0;
     MASTER_IRON_BALL_IDS[ENTRY_ID] = [0; 4];
-    MASTER_IRON_BALL_OFFSTAGE_FRAMES[ENTRY_ID] = 0;
-    MASTER_IRON_BALL_SMOOTH_CANCEL[ENTRY_ID] = false;
-    MASTER_IRON_BALL_PURGE_LEFT[ENTRY_ID] = 0;
     MASTER_KENZAN_SPAWNED[ENTRY_ID] = false;
     BARK[ENTRY_ID] = false;
     PUNCH[ENTRY_ID] = false;
@@ -3159,9 +3171,6 @@ pub unsafe fn invalidate_transition_tracking(entry_id: usize) {
     MASTER_TEAM[entry] = 99;
     MASTER_LAST_IRON_BALL_ID[entry] = 0;
     MASTER_IRON_BALL_IDS[entry] = [0; 4];
-    MASTER_IRON_BALL_OFFSTAGE_FRAMES[entry] = 0;
-    MASTER_IRON_BALL_SMOOTH_CANCEL[entry] = false;
-    MASTER_IRON_BALL_PURGE_LEFT[entry] = 0;
     MASTER_KENZAN_SPAWNED[entry] = false;
 
     CRAZY_STATE[entry].controllable = true;
@@ -3318,9 +3327,6 @@ pub unsafe fn reset_match_state(entry_id: usize) {
     MASTER_TEAM[entry] = 99;
     MASTER_LAST_IRON_BALL_ID[entry] = 0;
     MASTER_IRON_BALL_IDS[entry] = [0; 4];
-    MASTER_IRON_BALL_OFFSTAGE_FRAMES[entry] = 0;
-    MASTER_IRON_BALL_SMOOTH_CANCEL[entry] = false;
-    MASTER_IRON_BALL_PURGE_LEFT[entry] = 0;
     MASTER_KENZAN_SPAWNED[entry] = false;
 
     CRAZY_STATE[entry].controllable = true;
@@ -3415,6 +3421,52 @@ unsafe fn track_master_iron_ball(id: u32) {
 unsafe fn clear_master_iron_ball_ids() {
     MASTER_LAST_IRON_BALL_ID[ENTRY_ID] = 0;
     MASTER_IRON_BALL_IDS[ENTRY_ID] = [0; 4];
+}
+
+/// The fastest an Iron Ball's arc crosses the stage: its pace when thrown from over the stage.
+const IRON_BALL_ARC_SPEED: f32 = 3.0;
+
+/// The game gives the arc from the hand to the middle of the stage about 26 frames from any
+/// distance, so a ball thrown from far off stage hit before anyone could react.
+unsafe fn slow_far_iron_balls() {
+    for id in MASTER_IRON_BALL_IDS[ENTRY_ID] {
+        if id == 0 || !sv_battle_object::is_active(id) {
+            continue;
+        }
+        let ball = sv_battle_object::module_accessor(id);
+        if !is_master_iron_ball(ball)
+            || StatusModule::status_kind(ball) != *ITEM_MASTERHANDIRONBALL_STATUS_KIND_PRE_MOVE
+        {
+            continue;
+        }
+        let main = *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN;
+        let speed = KineticModule::get_sum_speed_x(ball, main).abs();
+        if !speed.is_finite() {
+            // Thrown from where no arc reaches the stage: it would hit from nowhere.
+            despawn_master_iron_ball(id);
+            continue;
+        }
+        if speed <= IRON_BALL_ARC_SPEED + 0.01 {
+            continue;
+        }
+        // The same path, only slower: gravity goes with the square.
+        let slow = IRON_BALL_ARC_SPEED / speed;
+        KineticModule::mul_speed(ball, &Vector3f { x: slow, y: slow, z: slow }, main);
+        KineticModule::mul_accel(ball, &Vector3f { x: slow * slow, y: slow * slow, z: slow * slow }, main);
+    }
+}
+
+/// The lowest Master Hand may be while he throws, above the stage's floor. The ball leaves about 22
+/// units over the hand and its arc rises 7.6, so from any lower the game finds no way up to the
+/// stage: the ball's speed is not a number and it hits from nowhere.
+const IRON_BALL_HAND_MIN: f32 = -14.0;
+const IRON_BALL_HAND_RISE: f32 = 2.5;
+
+unsafe fn lift_hand_for_iron_ball(hand: *mut BattleObjectModuleAccessor) {
+    let low = IRON_BALL_HAND_MIN - PostureModule::pos_y(hand);
+    if low > 0.0 {
+        PostureModule::add_pos(hand, &Vector3f { x: 0.0, y: low.min(IRON_BALL_HAND_RISE), z: 0.0 });
+    }
 }
 
 #[inline(always)]
@@ -3522,143 +3574,6 @@ unsafe fn track_attached_master_iron_balls(
     track_have_slot_iron_balls(module_accessor);
     track_have_slot_iron_balls(boss_boma);
     track_linked_iron_balls(boss_boma);
-}
-
-#[inline(always)]
-unsafe fn collect_manager_iron_balls(
-    host_id: u32,
-    boss_id: u32,
-    ids: &mut [u32],
-    count: &mut usize,
-) {
-    let manager = item_manager();
-    if manager.is_null() {
-        return;
-    }
-    let active_count = ItemManager::get_num_of_active_item_all(manager).min(256u64);
-    for index in 0..active_count {
-        let item = ItemManager::get_active_item(manager, index) as *mut smash::app::Item;
-        if item.is_null() {
-            continue;
-        }
-        let id = Item::get_battle_object_id(item) as u32;
-        if id == 0 || !sv_battle_object::is_active(id) {
-            continue;
-        }
-        let item_boma = sv_battle_object::module_accessor(id);
-        if !is_master_iron_ball(item_boma) {
-            continue;
-        }
-        let owner = Item::owner_id(item) as u32;
-        if owner != host_id && owner != boss_id {
-            continue;
-        }
-        if *count >= ids.len() {
-            break;
-        }
-        let mut already_tracked = false;
-        for tracked in ids.iter().take(*count) {
-            if *tracked == id {
-                already_tracked = true;
-                break;
-            }
-        }
-        if already_tracked {
-            continue;
-        }
-        ids[*count] = id;
-        *count += 1;
-    }
-}
-
-#[inline(always)]
-unsafe fn purge_master_iron_balls(
-    module_accessor: *mut BattleObjectModuleAccessor,
-    boss_boma: *mut BattleObjectModuleAccessor,
-) {
-    track_attached_master_iron_balls(module_accessor, boss_boma);
-    release_held_iron_balls(module_accessor);
-    release_held_iron_balls(boss_boma);
-
-    let mut ids = [0u32; 12];
-    let mut count = 0usize;
-    if MASTER_LAST_IRON_BALL_ID[ENTRY_ID] != 0 {
-        ids[count] = MASTER_LAST_IRON_BALL_ID[ENTRY_ID];
-        count += 1;
-    }
-    for slot in 0..MASTER_IRON_BALL_TRACK_MAX {
-        let id = MASTER_IRON_BALL_IDS[ENTRY_ID][slot];
-        if id == 0 {
-            continue;
-        }
-        let mut already_tracked = false;
-        for tracked in ids.iter().take(count) {
-            if *tracked == id {
-                already_tracked = true;
-                break;
-            }
-        }
-        if already_tracked {
-            continue;
-        }
-        if count >= ids.len() {
-            break;
-        }
-        ids[count] = id;
-        count += 1;
-    }
-    let host_id = if module_accessor.is_null() {
-        0
-    } else {
-        (*module_accessor).battle_object_id
-    };
-    let boss_id = if boss_boma.is_null() {
-        0
-    } else {
-        (*boss_boma).battle_object_id
-    };
-    collect_manager_iron_balls(host_id, boss_id, &mut ids, &mut count);
-
-    for index in 0..count {
-        despawn_master_iron_ball(ids[index]);
-    }
-    clear_master_iron_ball_ids();
-}
-
-#[inline(always)]
-unsafe fn cancel_master_iron_ball(
-    module_accessor: *mut BattleObjectModuleAccessor,
-    boss_boma: *mut BattleObjectModuleAccessor,
-    reason: &str,
-) {
-    let entry_id = ENTRY_ID;
-    let last_iron_ball_id = MASTER_LAST_IRON_BALL_ID[ENTRY_ID];
-    println!(
-        "[PB][MasterHand][IronBall] cancel reason={} entry={} ball=0x{:x}",
-        reason, entry_id, last_iron_ball_id,
-    );
-    purge_master_iron_balls(module_accessor, boss_boma);
-    MASTER_IRON_BALL_OFFSTAGE_FRAMES[ENTRY_ID] = 0;
-    MASTER_IRON_BALL_SMOOTH_CANCEL[ENTRY_ID] = true;
-    MASTER_IRON_BALL_PURGE_LEFT[ENTRY_ID] = MASTER_IRON_BALL_PURGE_DURATION;
-    if !boss_boma.is_null() {
-        WorkModule::off_flag(
-            boss_boma,
-            *ITEM_MASTERHAND_INSTANCE_WORK_FLAG_IRON_BALL_CREATE,
-        );
-        WorkModule::off_flag(
-            boss_boma,
-            *ITEM_MASTERHAND_INSTANCE_WORK_FLAG_IRON_BALL_THROW,
-        );
-        StatusModule::change_status_request_from_script(
-            boss_boma,
-            *ITEM_MASTERHAND_STATUS_KIND_IRON_BALL_END,
-            true,
-        );
-    }
-    MASTER_STATE[ENTRY_ID].controllable = false;
-    CONTROLLER_X_MASTER[ENTRY_ID] = 0.0;
-    CONTROLLER_Y_MASTER[ENTRY_ID] = 0.0;
 }
 
 #[inline(always)]
@@ -5093,13 +5008,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             );
                         }
                     }
-                    if MASTER_IRON_BALL_PURGE_LEFT[ENTRY_ID] > 0 {
-                        purge_master_iron_balls(module_accessor, boss_boma);
-                        MASTER_IRON_BALL_PURGE_LEFT[ENTRY_ID] -= 1;
-                    } else if MASTER_LAST_IRON_BALL_ID[ENTRY_ID] != 0 {
+                    slow_far_iron_balls();
+                    if MASTER_LAST_IRON_BALL_ID[ENTRY_ID] != 0 {
                         if !sv_battle_object::is_active(MASTER_LAST_IRON_BALL_ID[ENTRY_ID]) {
                             MASTER_LAST_IRON_BALL_ID[ENTRY_ID] = 0;
-                            MASTER_IRON_BALL_OFFSTAGE_FRAMES[ENTRY_ID] = 0;
                         } else {
                             let iron_ball_boma = sv_battle_object::module_accessor(
                                 MASTER_LAST_IRON_BALL_ID[ENTRY_ID],
@@ -5573,6 +5485,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START
+                            && !crate::aim::gun_aimed(ENTRY_ID)
                         {
                             //Boss Control Stick Movement
                             // X Controllable
@@ -5699,6 +5612,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
 
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_HOMING
+                            && !crate::aim::gun_aimed(ENTRY_ID)
                         {
                             if ControlModule::get_stick_x(module_accessor) <= 0.001 {
                                 let pos = Vector3f {
@@ -6271,26 +6185,12 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 == *ITEM_MASTERHAND_STATUS_KIND_IRON_BALL_PRE_MOVE)
                             && !MASTER_STATE[ENTRY_ID].dead
                         {
+                            lift_hand_for_iron_ball(boss_boma);
                             track_attached_master_iron_balls(module_accessor, boss_boma);
-                            if boss_floor_y(module_accessor, boss_boma).is_none() {
-                                MASTER_IRON_BALL_OFFSTAGE_FRAMES[ENTRY_ID] += 1;
-                                if MASTER_IRON_BALL_OFFSTAGE_FRAMES[ENTRY_ID]
-                                    > MASTER_IRON_BALL_OFFSTAGE_LIMIT
-                                {
-                                    cancel_master_iron_ball(
-                                        module_accessor,
-                                        boss_boma,
-                                        "offstage_timeout",
-                                    );
-                                }
-                            } else {
-                                MASTER_IRON_BALL_OFFSTAGE_FRAMES[ENTRY_ID] = 0;
-                            }
                             if WorkModule::is_flag(
                                 boss_boma,
                                 *ITEM_MASTERHAND_INSTANCE_WORK_FLAG_IRON_BALL_THROW,
-                            ) && MASTER_IRON_BALL_PURGE_LEFT[ENTRY_ID] == 0
-                            {
+                            ) {
                                 release_held_iron_balls(module_accessor);
                                 release_held_iron_balls(boss_boma);
                                 despawn_tracked_master_iron_balls();
@@ -6343,8 +6243,6 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     *ITEM_MASTERHAND_INSTANCE_WORK_FLAG_IRON_BALL_THROW,
                                 );
                             }
-                        } else {
-                            MASTER_IRON_BALL_OFFSTAGE_FRAMES[ENTRY_ID] = 0;
                         }
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MASTERHAND_STATUS_KIND_DRILL_START
@@ -6658,20 +6556,6 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             if StatusModule::status_kind(boss_boma)
                                 == *ITEM_MASTERHAND_STATUS_KIND_IRON_BALL_END
                             {
-                                if MASTER_IRON_BALL_SMOOTH_CANCEL[ENTRY_ID] {
-                                    let tail_start_frame = (MotionModule::end_frame(boss_boma)
-                                        - MASTER_IRON_BALL_END_TAIL_FRAMES)
-                                        .max(0.0);
-                                    if MotionModule::frame(boss_boma) < tail_start_frame {
-                                        MotionModule::set_frame(boss_boma, tail_start_frame, false);
-                                    }
-                                    println!(
-                                        "[PB][MasterHand][IronBall] smooth end tail_start={:.2} current={:.2}",
-                                        tail_start_frame,
-                                        MotionModule::frame(boss_boma),
-                                    );
-                                    MASTER_IRON_BALL_SMOOTH_CANCEL[ENTRY_ID] = false;
-                                }
                                 MotionModule::set_rate(boss_boma, 1.0);
                                 smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
                                     boss_boma, 1.0,
@@ -7641,6 +7525,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 };
                                 PostureModule::add_pos(boss_boma, &pos);
 
+                                // Still holding the stick that aimed the gun: the game reads it as an attack.
+                                if crate::aim::gun_stick_held(ENTRY_ID) {
+                                    return;
+                                }
                                 // Boss Moves
                                 if PostureModule::lr(boss_boma) == 1.0 {
                                     // right
@@ -7689,9 +7577,8 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     module_accessor,
                                     *CONTROL_PAD_BUTTON_SPECIAL,
                                 ) {
+                                    // He glides on into the Finger Gun: `drift_master` keeps his speed.
                                     MASTER_STATE[ENTRY_ID].controllable = false;
-                                    CONTROLLER_X_MASTER[ENTRY_ID] = 0.0;
-                                    CONTROLLER_Y_MASTER[ENTRY_ID] = 0.0;
                                     StatusModule::change_status_request_from_script(
                                         boss_boma,
                                         *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START,
@@ -8746,15 +8633,6 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                     {
                         AttackModule::clear_all(boss_boma_2);
                     }
-                    // KUMO never sets its own script speed, so it kept the last move's (up to 4.75) and its
-                    // hits came out while the hand was still rising. Keep the script on the animation.
-                    if StatusModule::status_kind(boss_boma_2) == *ITEM_CRAZYHAND_STATUS_KIND_KUMO {
-                        smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                            boss_boma_2,
-                            MotionModule::rate(boss_boma_2),
-                        );
-                    }
-
                     if sv_information::is_ready_go() == true {
                         if FighterUtil::is_hp_mode(module_accessor) == false {
                             let hp = crate::party::hp(ENTRY_ID_2, CONFIG.options.crazy_hand_hp());
@@ -11712,10 +11590,28 @@ pub fn install() {
 }
 
 
+/// Several moves fix their script speed and never let go of it, so the next move's hits came out
+/// before its animation (after a grab, 4.75 times too fast). Below zero, the script follows the
+/// animation, as the game starts every boss.
+unsafe fn unfix_script_speed_on_new_move(boss_id: u32, last_status: &mut i32) {
+    if !sv_battle_object::is_active(boss_id) {
+        return;
+    }
+    let boss_boma = sv_battle_object::module_accessor(boss_id);
+    let status = StatusModule::status_kind(boss_boma);
+    if status != *last_status {
+        *last_status = status;
+        smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(boss_boma, -1.0);
+    }
+}
+
 pub unsafe fn master_frame(fighter: &mut L2CFighterCommon) {
     if crate::should_quarantine_boss_frame(fighter.module_accessor) {
         return;
     }
+    static mut LAST_STATUS: [i32; 8] = [-1; 8];
+    let entry = boss_helpers::entry_id(fighter.module_accessor);
+    unfix_script_speed_on_new_move(BOSS_ID[entry], &mut (*&raw mut LAST_STATUS)[entry]);
     once_per_fighter_frame(fighter);
     if ENTRY_ID == boss_helpers::entry_id(fighter.module_accessor) {
         sync_hand_team_authority_from_flags(current_master_boma(), ENTRY_ID);
@@ -11727,6 +11623,9 @@ pub unsafe fn crazy_frame(fighter: &mut L2CFighterCommon) {
     if crate::should_quarantine_boss_frame(fighter.module_accessor) {
         return;
     }
+    static mut LAST_STATUS: [i32; 8] = [-1; 8];
+    let entry = boss_helpers::entry_id(fighter.module_accessor);
+    unfix_script_speed_on_new_move(BOSS_ID_2[entry], &mut (*&raw mut LAST_STATUS)[entry]);
     once_per_fighter_frame_2(fighter);
     if ENTRY_ID_2 == boss_helpers::entry_id(fighter.module_accessor) {
         // Each pair is driven once per frame, from its Master Hand's frame.
@@ -11742,6 +11641,16 @@ mod tests {
         CRAZY_KUMO_ASCENT, CRAZY_NOTAUTSU_GROUND_CLEARANCE, HAND_ITEM_BUILD_ID,
     };
     use smash::{lib::lua_const::*, phx::Vector3f};
+
+    #[test]
+    fn drift_gathers_speed_and_coasts() {
+        let after = |v: f32, stick: f32, frames: i32| (0..frames).fold(v, |v, _| super::drift(v, stick, 2.0, 0.05));
+        assert!((after(0.0, 1.0, 10) - 1.0).abs() < 0.01); // half speed after 10 frames,
+        assert!((after(0.0, 1.0, 60) - 2.0).abs() < 0.11); // and then no faster
+        assert!((after(2.0, 0.0, 20) - 1.0).abs() < 0.01); // it coasts
+        assert_eq!((after(2.0, 0.0, 60), after(-2.0, 0.0, 60)), (0.0, 0.0));
+        assert!(after(2.0, -1.0, 10) > 0.9); // turning back takes a while too
+    }
 
     fn assert_near(actual: f32, expected: f32) {
         assert!((actual - expected).abs() < 0.001, "{actual} != {expected}");

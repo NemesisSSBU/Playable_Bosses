@@ -23,9 +23,10 @@ BOSS_STACKING = true
 # Not used in Stamina mode or Mob Smash.
 PARTY_HP_SCALING = true
 # A player boss that breaks a Smash Ball glows gold; press B for its Final Smash.
+# false = bosses ignore Smash Balls and have no FS Meter.
 BOSS_FINAL_SMASH = true
 # Bosses come back when they have stocks left. false = every boss has one life.
-# Training always brings bosses back.
+# Training and Time matches always bring bosses back.
 BOSS_RESPAWN = false
 # Stunned bosses stay stunned for the whole stun animation. false = they get up right away.
 FULL_STUN_DURATION = false

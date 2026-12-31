@@ -1867,6 +1867,10 @@ pub unsafe fn frame(module_accessor: *mut BattleObjectModuleAccessor) {
     };
 
     log_result_winner_resolution(participants, primary_winner_entry);
+    // No Contest ranks every fighter first: nobody won, and the screen waits on the game's own camera.
+    if participants.count as i32 >= FighterManager::entry_count(fighter_manager) {
+        return;
+    }
     apply_result_wide_camera(module_accessor, entry, primary_winner_entry);
 }
 

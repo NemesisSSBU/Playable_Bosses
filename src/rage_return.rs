@@ -58,13 +58,15 @@ impl RageReturn {
     }
 
     // Only the completed rage transition may request teleport, not an unrelated vanish or knockdown.
+    // Any rage counts: the game starts its own at half health, before the mod's, and left the boss
+    // invisible for good (GitHub issue 101).
     pub unsafe fn update(
         &mut self,
         body: *mut BattleObjectModuleAccessor,
-        live_rage: bool,
+        live: bool,
         light: bool,
     ) -> bool {
-        if !live_rage || body.is_null() {
+        if !live || body.is_null() {
             *self = Self::NEW;
             return false;
         }

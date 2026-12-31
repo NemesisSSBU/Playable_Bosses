@@ -184,11 +184,14 @@ pub unsafe fn tick(entry: usize, host: *mut Boma, boss: *mut Boma, light: bool, 
 }
 
 /// `WAIT`, where every teleport ends, flies the boss around and then picks a move. A player's
-/// boss goes straight on to `TRANS_PHASE`, which hovers in place. A stun ends there too, but
-/// with the boss sunk out of sight, and Galeem never comes back up by himself.
+/// boss goes straight on to `TRANS_PHASE`, which hovers in place. So does one that just spawned:
+/// a respawned boss stayed frozen in `MANAGER_WAIT`, where the game starts its own rage. A stun
+/// ends in `TRANS_PHASE` too, but with the boss sunk out of sight, and Galeem never comes back up
+/// by himself.
 unsafe fn rest(boss: *mut Boma, light: bool) {
     let status = StatusModule::status_kind(boss);
-    if status == *ITEM_STATUS_KIND_WAIT {
+    let spawned = if light { *ITEM_KIILA_STATUS_KIND_MANAGER_WAIT } else { *ITEM_DARZ_STATUS_KIND_MANAGER_WAIT };
+    if status == *ITEM_STATUS_KIND_WAIT || status == spawned {
         StatusModule::change_status_request_from_script(boss, *ITEM_STATUS_KIND_TRANS_PHASE, true);
     } else if status == *ITEM_STATUS_KIND_TRANS_PHASE
         && MotionModule::motion_kind(boss) == smash::hash40("down_end")

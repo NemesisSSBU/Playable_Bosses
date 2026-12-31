@@ -1368,6 +1368,8 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if sv_information::is_ready_go() == true {
                             if JUMP_START[ENTRY_ID] == false {
                                 JUMP_START[ENTRY_ID] = true;
+                                // His full entrance ends with him vanished, to teleport in.
+                                VisibilityModule::set_whole(boss_boma, true);
                                 if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
                                     == true
                                 {

@@ -2,7 +2,7 @@
 //! with the game's Final Smash flag. We take that flag away (the host must not
 //! run Mario Finale), make the boss glow, and on B run the boss's signature
 //! move with a cinematic camera. Each boss passes the statuses of its move.
-use crate::{config::CONFIG, MAX_FIGHTERS};
+use crate::{boss_helpers, config::CONFIG, MAX_FIGHTERS};
 use smash::app::{lua_bind::*, sv_information, BattleObjectModuleAccessor as Boma};
 use smash::lib::lua_const::*;
 use smash::lua2cpp::L2CFighterCommon;
@@ -14,6 +14,9 @@ const RETRY: u16 = 6; // re-request a step that has not started every N frames
 const GIVE_UP: u16 = 30; // then skip it
 const ZOOM_FRAMES: u16 = 50;
 const MAX_FRAMES: u16 = 1800; // 30 s safety net
+// In the fighter info's data (13.0.4 and 13.0.5): the fighter has an FS Meter, and its fill (0 to 100).
+const HAS_METER: usize = 0x95;
+const METER: usize = 0x1a4;
 
 #[derive(Clone, Copy)]
 struct Fs {
@@ -47,6 +50,30 @@ pub fn reset(entry: usize) {
     if entry < MAX_FIGHTERS {
         unsafe { FS[entry] = Fs::NEW };
     }
+}
+
+/// Empties the FS Meter rule's meter: while it is full the game hands out its Final Smash again,
+/// with the cue and the tint, on every frame the flag is gone. `remove` takes the meter away for
+/// the battle, from a boss that can't use it.
+unsafe fn empty_meter(entry: usize, remove: bool) {
+    if !matches!(*crate::selection::TITLE_VERSION, (13, 0, 4..=5)) {
+        return;
+    }
+    let info = boss_helpers::fighter_information_entry(boss_helpers::fighter_manager(), entry);
+    let data = if info.is_null() { 0 } else { ((info as usize + 8) as *const usize).read() };
+    if data != 0 {
+        ((data + METER) as *mut f32).write(0.0);
+        if remove {
+            ((data + HAS_METER) as *mut u8).write(0);
+        }
+    }
+}
+
+/// For a boss with no Final Smash to give: the host must not run its own, nor fill a meter.
+pub unsafe fn none(host: *mut Boma, entry: usize) {
+    WorkModule::off_flag(host, *FIGHTER_INSTANCE_WORK_ID_FLAG_FINAL);
+    WorkModule::off_flag(host, *FIGHTER_INSTANCE_WORK_ID_FLAG_FINAL_AVAILABLE);
+    empty_meter(entry, true);
 }
 
 /// Run once per frame just before the boss reads its move inputs. `can_act`
@@ -95,8 +122,14 @@ pub unsafe fn tick_with(
     smash::app::sv_animcmd::FT_REMOVE_FINAL_AURA(fighter.lua_state_agent);
     fighter.clear_lua_stack();
     let fs = &mut *(&raw mut FS[entry]);
-    if !CONFIG.options.boss_final_smash.unwrap_or(true) {
+    if !CONFIG.options.boss_final_smash.unwrap_or(true)
+        || boss_helpers::is_operation_cpu_entry(boss_helpers::fighter_manager(), entry)
+    {
+        empty_meter(entry, true);
         return false;
+    }
+    if native || !live || fs.ready || fs.active {
+        empty_meter(entry, false);
     }
     if !live {
         if fs.active {

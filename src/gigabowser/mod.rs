@@ -297,7 +297,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                 }
                 FighterManager::set_cursor_whole(fighter_manager, false);
                 let training_mode = smash::app::smashball::is_training_mode();
-                let respawn_enabled = CONFIG.options.boss_respawn.unwrap_or(false);
+                let respawn_enabled = crate::config::bosses_come_back();
                 let status = StatusModule::status_kind(module_accessor);
                 if sv_information::is_ready_go() == false {
                     clear_lifecycle(ENTRY_ID);
@@ -609,20 +609,15 @@ unsafe fn skip_color_effects(ctx: &mut skyline::hooks::InlineCtx) {
     }
 }
 
-/// The records fighters are made from (FIGHTER_SETUP's x0), one per entry (13.0.5).
-const SETUP_RECORDS: usize = 0x52c5730;
-const SETUP_RECORD_SIZE: usize = 0x260;
-
 /// A Ditto's fighter is made from a copy of its thrower's record, and Bowser has only c00 to c07
 /// (on another slot the game reads a file that never loads). While a Ditto brings in his intro's
 /// Bowser (boss_intro), Giga Bowser's record keeps a color Bowser has: Some(true) if it changed,
 /// None if this entry's record is not his. `lend = false` puts his own back.
 pub(crate) unsafe fn lend_bowser_color(entry: usize, lend: bool) -> Option<bool> {
-    if entry >= 8 || *crate::selection::TITLE_VERSION != (13, 0, 5) {
+    if *crate::selection::TITLE_VERSION != (13, 0, 5) {
         return None;
     }
-    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
-    let record = (text + SETUP_RECORDS + entry * SETUP_RECORD_SIZE) as *mut u8;
+    let record = crate::selection::setup_record(entry)?;
     if *record.add(8) as i8 as i32 != *FIGHTER_KIND_KOOPAG {
         return None;
     }
@@ -658,10 +653,15 @@ unsafe fn agent(agent: &mut smashline::L2CAgentBase) -> &mut L2CAgentBase {
     &mut *(agent as *mut smashline::L2CAgentBase as *mut L2CAgentBase)
 }
 
-unsafe fn voice(agent: &mut L2CAgentBase, sound: &str) {
+/// `own` is one of his own sounds, for a color without the voice bank (a skin on c00 to c07, or c08 and up).
+unsafe fn voice(agent: &mut L2CAgentBase, sound: &str, own: &str) {
     if smash_script::macros::is_excute(agent) {
         smash_script::macros::PLAY_SE_REMAIN(agent, Hash40::new(sound));
-        SoundModule::set_se_pitch_ratio(agent.module_accessor, Hash40::new(sound), VOICE_PITCH);
+        if SoundModule::is_playing(agent.module_accessor, Hash40::new(sound)) {
+            SoundModule::set_se_pitch_ratio(agent.module_accessor, Hash40::new(sound), VOICE_PITCH);
+        } else {
+            smash_script::macros::PLAY_SE_REMAIN(agent, Hash40::new(own));
+        }
     }
 }
 
@@ -669,7 +669,7 @@ unsafe extern "C" fn sound_appeal_hi(script: &mut smashline::L2CAgentBase) {
     let agent = agent(script);
     // The breath and rumble of his roar.
     sv_animcmd::frame(agent.lua_state_agent, 45.0);
-    voice(agent, "vc_koopa_attack07");
+    voice(agent, "vc_koopa_attack07", "se_koopag_special_n01");
 }
 
 unsafe extern "C" fn sound_appeal_s(script: &mut smashline::L2CAgentBase) {
@@ -677,7 +677,7 @@ unsafe extern "C" fn sound_appeal_s(script: &mut smashline::L2CAgentBase) {
     // Three of the five puffs from his head.
     for at in [33.0, 72.0, 109.0] {
         sv_animcmd::frame(agent.lua_state_agent, at);
-        voice(agent, "vc_koopa_appeal02");
+        voice(agent, "vc_koopa_appeal02", "se_koopag_special_n03");
     }
 }
 
@@ -685,7 +685,7 @@ unsafe extern "C" fn sound_appeal_lw(script: &mut smashline::L2CAgentBase) {
     let agent = agent(script);
     // The fist-raised lunge at the foe, frames 64 to 90.
     sv_animcmd::frame(agent.lua_state_agent, 63.0);
-    voice(agent, "vc_koopa_attack06");
+    voice(agent, "vc_koopa_attack06", "se_koopag_nailswing01");
 }
 
 pub fn install() {

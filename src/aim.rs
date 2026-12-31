@@ -4,11 +4,12 @@
 //! charges run the way it faces, floating attacks go where it carries the boss,
 //! and Dharkon's tentacles strike where it aims. Writing the game's target
 //! position does not work: the game rewrites it every frame from the target.
+//! Master Hand's Finger Gun is aimed with the right stick instead.
 use crate::centipede::turn_toward;
 use smash::{
     app::{lua_bind::*, sv_battle_object as bo, BattleObjectModuleAccessor as Boma},
     lib::lua_const::*,
-    phx::{Vector2f, Vector3f, Vector4f},
+    phx::{Hash40, Vector2f, Vector3f, Vector4f},
 };
 use std::sync::Mutex;
 
@@ -76,14 +77,14 @@ unsafe fn boss_rule(kind: i32, st: i32) -> Option<(Ctl, f32, bool)> {
         (*ITEM_KIND_GALLEOM, *ITEM_GALLEOM_STATUS_KIND_RUSH_CHARGE, Ctl::Face, 0.0, false),
         (*ITEM_KIND_DRACULA, *ITEM_DRACULA_STATUS_KIND_ATTACK_RUSH_START, Ctl::Face, 0.0, false),
         (*ITEM_KIND_DRACULA, *ITEM_DRACULA_STATUS_KIND_ATTACK_RUSH_MAIN, Ctl::Mirror, 0.0, false),
-        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, true),
-        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, true),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 1.25, true),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 1.25, true),
         (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_START, Ctl::Slide, 2.5, true),
         (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_DRILL_ATTACK, Ctl::Slide, 2.5, true),
         (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_PAA_TSUBUSHI_HOMING, Ctl::Slide, 2.5, false),
         // Through the charge and shots only the fireballs follow the stick; the hand is free again for the punch.
-        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_ENERGY_SHOT_RUSH, Ctl::Fly, 2.0, false),
-        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_HIKOUKI, Ctl::Carry, 2.2, false),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_ENERGY_SHOT_RUSH, Ctl::Fly, 1.0, false),
+        (*ITEM_KIND_MASTERHAND, *ITEM_MASTERHAND_STATUS_KIND_HIKOUKI, Ctl::Carry, 1.1, false),
         (*ITEM_KIND_CRAZYHAND, *ITEM_CRAZYHAND_STATUS_KIND_HIKOUKI, Ctl::Carry, 2.0, false),
         (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_CRUSH_DOWN_LOOP, Ctl::Fly, 2.5, false),
         (*ITEM_KIND_KIILA, *ITEM_KIILA_STATUS_KIND_STATIC_MISSILE_START, Ctl::Fly, 2.0, false),
@@ -107,7 +108,7 @@ unsafe fn shot_rule(kind: i32) -> Option<(f32, f32, bool)> {
     } else if kind == *ITEM_KIND_MARXCHASEEYE {
         Some((2.0, 6.0, false))
     } else if kind == *ITEM_KIND_MASTERHANDENERGYSHOT {
-        Some((2.0, 5.0, false))
+        Some((2.0, 2.5, false))
     } else {
         None
     }
@@ -184,16 +185,18 @@ pub unsafe fn tick(entry: usize, lua: u64, host: *mut Boma, boss: *mut Boma, hum
     let mut s = STATE.lock().unwrap();
     if !human || boss.is_null() {
         CARRY.lock().unwrap()[n] = NO_CARRY;
+        GUN.lock().unwrap()[n] = NO_GUN;
         s.boss[n] = IDLE;
         s.shots.retain(|t| t.entry != n);
         return;
     }
-    let sx = ControlModule::get_stick_x(host);
-    let sy = ControlModule::get_stick_y(host);
-    let held = sx * sx + sy * sy > HELD;
     let kind = smash::app::utility::get_kind(&mut *boss);
     let st = StatusModule::status_kind(boss);
-    let rule = boss_rule(kind, st);
+    let gun = finger_gun(n, kind, st, host, boss);
+    let (sx, sy) = gun.unwrap_or((ControlModule::get_stick_x(host), ControlModule::get_stick_y(host)));
+    let held = sx * sx + sy * sy > HELD;
+    // A player's gun does not home in on its target.
+    let rule = if gun.is_some() { Some((Ctl::Fly, 1.0, false)) } else { boss_rule(kind, st) };
     if !matches!(rule, Some((Ctl::Carry, _, _))) {
         CARRY.lock().unwrap()[n] = NO_CARRY;
     }
@@ -219,7 +222,7 @@ pub unsafe fn tick(entry: usize, lua: u64, host: *mut Boma, boss: *mut Boma, hum
             }
             // Slide waits for a sideways push so holding up does not freeze the
             // jump, and a jump is left alone until it has left the ground.
-            let push = if ctl == Ctl::Slide { sx.abs() > 0.5 } else { held };
+            let push = if ctl == Ctl::Slide { sx.abs() > 0.5 } else { held || gun.is_some() };
             let free = !air || pos.y > own.base_y + 4.0;
             if !own.on && push && free {
                 (own.on, own.x, own.y) = (true, pos.x, pos.y);
@@ -231,7 +234,7 @@ pub unsafe fn tick(entry: usize, lua: u64, host: *mut Boma, boss: *mut Boma, hum
                         own.x = (own.x + sx * speed).max(own.lo).min(own.hi);
                     }
                     own.y = pos.y; // the game keeps the jump's height
-                } else if held {
+                } else if held || gun.is_some() {
                     let b = stage_box(dead_range(lua));
                     (own.x, own.y) = in_box(b, own.x + sx * speed, own.y + sy * speed, (own.x, own.y));
                 }
@@ -312,8 +315,218 @@ unsafe fn carry_pos(boss: *mut Boma, p: *const Vector2f) {
     original!()(boss, &q)
 }
 
+#[derive(Clone, Copy)]
+struct Gun {
+    boss: usize,
+    id: u32,
+    st: i32,
+    on: bool,  // a player's shot, until the finger is level again
+    now: f32,   // degrees from level, down is positive
+    stick: f32, // the right stick, smoothed; up is positive
+    back: f32,  // degrees a frame while it turns back to level
+    turn: f32,  // how much of a turn to the other side is left, from 1 down to 0
+    held: u8, // frames until a push of the stick that aimed no longer counts as an attack
+}
+const NO_GUN: Gun = Gun { boss: 0, id: 0, st: -1, on: false, now: 0.0, stick: 0.0, back: 0.0, turn: 0.0, held: 0 };
+static GUN: Mutex<[Gun; 8]> = Mutex::new([NO_GUN; 8]);
+const GUN_TURN: f32 = 2.5; // degrees a frame with the stick pushed all the way
+const GUN_PUSH: f32 = 0.15; // how fast the finger follows a stick being pushed,
+const GUN_EASE: f32 = 0.25; // and one being let go
+const GUN_DEAD: f32 = 0.15;
+const GUN_RETURN: f32 = 8.0;
+const GUN_SWING: f32 = 12.0; // frames to turn round
+const GUN_LET_GO: u8 = 10; // the game buffers a push this long
+
+/// One axis of a stick from the pad, without the middle, where it is never quite still.
+fn live(v: f32) -> f32 {
+    ((v.abs() - GUN_DEAD).max(0.0) / (1.0 - GUN_DEAD)).min(1.0).copysign(v)
+}
+
+/// The stick as the finger feels it. It follows the real one the way a thumb moves, so a key,
+/// which is all the way down in a single frame, still speeds up and slows down smoothly.
+fn gun_stick(stick: f32, up: f32) -> f32 {
+    let up = live(up);
+    let pushing = stick * up >= 0.0 && up.abs() > stick.abs();
+    let next = stick + (up - stick) * if pushing { GUN_PUSH } else { GUN_EASE };
+    if up == 0.0 && next.abs() < 0.02 { 0.0 } else { next }
+}
+
+/// Where the finger points a frame later: slow and exact with the stick near the middle, and
+/// settling rather than stopping dead at straight up and straight down.
+fn gun_angle(now: f32, stick: f32) -> f32 {
+    let room = 90.0 + now * stick.signum();
+    now - (stick * stick * GUN_TURN).min(room * 0.2).copysign(stick)
+}
+
+/// Whether a player is aiming the Finger Gun.
+pub(crate) fn gun_aimed(entry: usize) -> bool {
+    GUN.lock().unwrap()[entry & 7].on
+}
+
+/// Whether the right stick is held, or only just let go, from aiming the Finger Gun.
+pub(crate) fn gun_stick_held(entry: usize) -> bool {
+    GUN.lock().unwrap()[entry & 7].held > 0
+}
+
+/// Turn the Finger Gun with the right stick, level until it is pushed. Returns how far the hand
+/// drifts this frame: the left stick flies it as always, from the wind-up until he is free again.
+unsafe fn finger_gun(n: usize, kind: i32, st: i32, host: *mut Boma, boss: *mut Boma) -> Option<(f32, f32)> {
+    let aiming = st == *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START || st == *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_HOMING;
+    let firing = st == *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU;
+    let mut g = GUN.lock().unwrap()[n];
+    let over = !aiming && !firing; // the finger turns back
+    if kind != *ITEM_KIND_MASTERHAND || (over && !g.on && g.held == 0 && g.turn == 0.0) {
+        GUN.lock().unwrap()[n] = NO_GUN;
+        return None;
+    }
+    let [left, (rx, ry)] = sticks(n);
+    let pushed = rx * rx + ry * ry > HELD;
+    if g.boss != boss as usize || (st != g.st && st == *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_START) {
+        g = Gun { boss: boss as usize, id: (*boss).battle_object_id, ..NO_GUN };
+    }
+    g.st = st;
+    g.held = if pushed && (!over || g.held > 0) { GUN_LET_GO } else { g.held.saturating_sub(1) };
+    if over && g.held > 0 {
+        ControlModule::clear_command(host, true);
+    }
+    // Pushed clearly to the other side, the hand turns round.
+    let lr = PostureModule::lr(boss);
+    if !over && rx * lr < -0.7 && rx.abs() > ry.abs() {
+        PostureModule::set_lr(boss, -lr);
+        PostureModule::update_rot_y_lr(boss);
+        g.turn = 1.0 - g.turn;
+    }
+    if g.turn > 0.0 {
+        g.turn = (g.turn - 1.0 / GUN_SWING).max(0.0);
+        // He is drawn on his new side at once: turn him back by what is left.
+        let y = PostureModule::lr(boss) * 90.0 * ((g.turn * std::f32::consts::PI).cos() - 1.0);
+        PostureModule::set_rot(boss, &Vector3f { x: PostureModule::rot_x(boss, 0), y, z: PostureModule::rot_z(boss, 0) }, 0);
+    }
+    g.on |= !over; // from the first frame, or the game locks on to the target
+    let ending = st == *ITEM_MASTERHAND_STATUS_KIND_YUBIDEPPOU_END;
+    // Between two shots of a volley the hand passes through the end status for a frame.
+    let back = over && !(ending && MotionModule::frame(boss) <= 2.0);
+    if g.on && back {
+        g.back = (g.back + 2.0).min(g.now.abs() * 0.2).clamp(1.0, GUN_RETURN);
+        g.now = turn_toward(g.now, 0.0, g.back);
+        g.on = ending || (g.now != 0.0 && st == *ITEM_MASTERHAND_STATUS_KIND_DEBUG_WAIT);
+    } else if g.on {
+        g.stick = gun_stick(g.stick, ry);
+        g.now = gun_angle(g.now, g.stick);
+    }
+    GUN.lock().unwrap()[n] = g;
+    if g.on && (!over || g.now != 0.0) {
+        // The game only tilts the finger while homing and firing; `gun_tilt` puts the angle in.
+        ModelModule::set_joint_rotate(
+            boss,
+            Hash40::new("rot"),
+            &Vector3f { x: g.now, y: 0.0, z: 0.0 },
+            smash::app::MotionNodeRotateCompose { _address: *MOTION_NODE_ROTATE_COMPOSE_NONE as u8 },
+            smash::app::MotionNodeRotateOrder { _address: *MOTION_NODE_ROTATE_ORDER_XYZ as u8 },
+        );
+    }
+    // His flight takes over again 10 frames before the end.
+    let drifts = !over || (ending && g.on && MotionModule::frame(boss) < MotionModule::end_frame(boss) - 10.0);
+    drifts.then(|| crate::mastercrazy::drift_master(n, (live(left.0), live(left.1))))
+}
+
+/// Each player's inputs as the game read them this frame: buttons, left stick, right stick.
+static mut INPUTS: [[i8; 8]; 8] = [[0; 8]; 8];
+
+/// Both sticks, -1 to 1. A replay has them only in the inputs the game recorded.
+unsafe fn sticks(n: usize) -> [(f32, f32); 2] {
+    if *crate::selection::TITLE_VERSION != (13, 0, 5) {
+        return crate::selection::pad_sticks(n);
+    }
+    let [.., lx, ly, rx, ry] = INPUTS[n].map(|v| v as f32 / 127.0);
+    [(lx, ly), (rx, ry)]
+}
+
+/// Turns a player's pad into the 8 bytes the game plays and records each frame. The right stick
+/// has two of them that stay 0: it becomes an attack, and overwrites the left stick. While the
+/// Finger Gun is out, record both sticks as they are.
+#[skyline::hook(offset = 0x1750dd0)]
+unsafe fn map_inputs(map: *mut u8, player: i32, out: *mut [i8; 8], pad: *const *const f32, first: bool) {
+    original!()(map, player, out, pad, first);
+    if pad.is_null() || !(0..8).contains(&player) || GUN.lock().unwrap()[player as usize].boss == 0 {
+        return;
+    }
+    let pad = *pad.add(2);
+    for (byte, stick) in [(4, 4), (5, 5), (6, 8), (7, 9)] {
+        (*out)[byte] = (*pad.add(stick) * 127.0) as i8;
+    }
+}
+
+/// A fighter takes its player's inputs, live or from a replay.
+#[skyline::hook(offset = 0x3f7280, inline)]
+unsafe fn take_inputs(ctx: &mut skyline::hooks::InlineCtx) {
+    let player = *((ctx.registers[19].x() + 8) as *const i32);
+    if let Some(inputs) = (*(&raw mut INPUTS)).get_mut(player as usize) {
+        *inputs = ctx.registers[21].x().to_le_bytes().map(|v| v as i8);
+    }
+}
+
+/// The game tilts Master Hand's finger toward its target: keep the player's angle and place instead.
+#[skyline::hook(replace = ModelModule::set_joint_rotate)]
+unsafe fn gun_tilt(
+    boss: *mut Boma,
+    joint: Hash40,
+    rot: *const Vector3f,
+    compose: smash::app::MotionNodeRotateCompose,
+    order: smash::app::MotionNodeRotateOrder,
+) {
+    let mut rot = rot;
+    let mut own = Vector3f { x: 0.0, y: 0.0, z: 0.0 };
+    if joint.hash == smash::hash40("rot") {
+        if let Ok(all) = GUN.lock() {
+            if let Some(g) = all.iter().find(|g| g.boss != 0 && g.boss == boss as usize) {
+                if g.on {
+                    own.x = g.now;
+                    rot = &own;
+                    // It has just moved the hand toward the target too: take that back.
+                    let main = *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN;
+                    let back = Vector3f { x: -KineticModule::get_sum_speed_x(boss, main), y: -KineticModule::get_sum_speed_y(boss, main), z: 0.0 };
+                    PostureModule::add_pos(boss, &back);
+                }
+            }
+        }
+    }
+    original!()(boss, joint, rot, compose, order)
+}
+
+unsafe fn item_owner(id: u32) -> u32 {
+    let manager = crate::boss_helpers::item_manager();
+    if manager.is_null() {
+        return 0;
+    }
+    (0..ItemManager::get_num_of_active_item_all(manager).min(256))
+        .map(|i| ItemManager::get_active_item(manager, i) as *mut smash::app::Item)
+        .find(|&item| !item.is_null() && Item::get_battle_object_id(item) as u32 == id)
+        .map_or(0, |item| Item::owner_id(item) as u32)
+}
+
+/// Each bullet is given its angle as it appears.
+#[skyline::hook(replace = crate::mastercrazy::action)]
+unsafe fn gun_shot(shot: *mut Boma, action: i32, value: f32) {
+    let mut value = value;
+    if !shot.is_null()
+        && (action == *ITEM_MASTERHANDBULLET_ACTION_SET_ANGLE || action == *ITEM_MASTERHANDBULLET_ACTION_SET_ANGLE_DELAY)
+        && smash::app::utility::get_kind(&mut *shot) == *ITEM_KIND_MASTERHANDBULLET
+    {
+        let owner = item_owner((*shot).battle_object_id);
+        if let Some(g) = GUN.lock().unwrap().iter().find(|g| g.on && g.id == owner) {
+            value = g.now;
+        }
+        crate::boss_log!("[PB][Aim] bullet of {owner:x} angle={value:.1}");
+    }
+    original!()(shot, action, value)
+}
+
 pub fn install() {
-    skyline::install_hooks!(carry_pos);
+    skyline::install_hooks!(carry_pos, gun_tilt, gun_shot);
+    if *crate::selection::TITLE_VERSION == (13, 0, 5) {
+        skyline::install_hooks!(map_inputs, take_inputs);
+    }
 }
 
 /// Steer the boss's projectiles and point Dharkon's tentacles.
@@ -444,6 +657,31 @@ mod tests {
         // Past the right ledge: the floor is still reachable, and so is the start.
         assert_eq!(super::span(112.0, floor), (-98.0, 112.0));
         assert_eq!(super::span(0.0, |_| false), (0.0, 0.0));
+    }
+
+    #[test]
+    fn gun_follows_the_stick_smoothly() {
+        // The angle and the biggest change of speed from one frame to the next: pushed for a while, then let go.
+        let aim = |up: f32, frames: i32| {
+            let (mut now, mut stick, mut speed, mut jolt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for f in 0..frames + 40 {
+                stick = super::gun_stick(stick, if f < frames { up } else { 0.0 });
+                let next = super::gun_angle(now, stick);
+                jolt = jolt.max((next - now - speed).abs());
+                (speed, now) = (next - now, next);
+            }
+            assert_eq!(stick, 0.0);
+            (now, jolt)
+        };
+        assert_eq!(aim(0.1, 60).0, 0.0); // a stick at rest is never quite still
+        let (tap, hold, half) = (aim(1.0, 4).0, aim(1.0, 20).0, aim(0.575, 20).0);
+        assert!((-3.0..-1.0).contains(&tap), "{tap}"); // a tapped key only nudges it
+        assert!((-45.0..-25.0).contains(&hold), "{hold}");
+        assert!((half / hold - 0.25).abs() < 0.02, "{half} {hold}"); // half way is a quarter of the speed
+        assert!((aim(-1.0, 20).0 + hold).abs() < 0.01);
+        // Even a key snapped down, held to the end and let go never jerks the finger.
+        let (end, jolt) = aim(1.0, 90);
+        assert!((-90.0..-89.0).contains(&end) && jolt < 1.2, "{end} {jolt}");
     }
 
     #[test]

@@ -63,6 +63,11 @@ const ICON_KIND: usize = 0x138fcc4;
 const ICON_VARIATION: usize = 0x138fcdc;
 // Return address of the battle HUD's own layout show call.
 const HUD_SHOW_RETURN: usize = 0x139e27c;
+// The game calls this when Dracula's second form arrives (see `second_form`). 13.0.5's address,
+// checked on its own: where the code differs only this hook stays out.
+const SECOND_FORM: usize = 0x1652a90;
+const SECOND_FORM_SIGNATURE: [(usize, u32); 3] =
+    [(SECOND_FORM, 0xd10143ff), (SECOND_FORM + 0x8c, 0x32000be1), (SECOND_FORM + 0x90, 0x9413f204)];
 const SIGNATURE: [(usize, u32); 8] = [
     (GROW_ENTRIES, 0xd10183ff),
     (HUD_SETUP, 0xd10583ff),
@@ -658,6 +663,16 @@ unsafe extern "C" fn layout_show(ctx: &mut InlineCtx) {
     }
 }
 
+/// Lays the bar out for Dracula's second form alone, as in the game's own fight: his icon, one
+/// row. With another boss on the bar that hid the other's, and `hud_update` has both rows up.
+#[skyline::hook(offset = SECOND_FORM)]
+unsafe fn second_form() {
+    if ACTIVE.load(Relaxed) && BAR.lock().is_ok_and(|bar| bar.rows.len() > 1) {
+        return;
+    }
+    original!()()
+}
+
 /// Makes the game build its boss manager in every battle, not only in boss battles.
 pub(crate) unsafe fn open_manager(text: usize) -> bool {
     match rd::<u32>(text + MANAGER_GATE) {
@@ -715,6 +730,11 @@ pub(super) fn install() {
         A64InlineHook((text + ICON_KIND) as _, icon_kind as _);
         A64InlineHook((text + ICON_VARIATION) as _, icon_variation as _);
         A64InlineHook((text + a.layout_show) as _, layout_show as _);
+        if SECOND_FORM_SIGNATURE.iter().all(|&(off, word)| rd::<u32>(text + off) == word) {
+            skyline::install_hook!(second_form);
+        } else {
+            println!("[PB][BossBar] Dracula's second form code differs; it hides the other boss's bar");
+        }
         ARMED.store(true, Relaxed);
     }
 }

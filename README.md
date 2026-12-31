@@ -25,6 +25,8 @@ ALL BOSSES HAVE ONE(1) LIFE
 ```
 Every value above can be changed in config.toml (the `*_HP` and `*_RAGE_HP` settings).
 
+**One life:** a defeated boss is out for the rest of the match. In Time matches and Training it comes back with full HP. Set `BOSS_RESPAWN = true` in config.toml to make bosses come back while they have stocks left.
+
 **Party HP:** a boss facing more than one opponent gets 50% more HP for each extra opponent. Set `PARTY_HP_SCALING = false` in config.toml to turn it off.
 
 **Boss HP bar:** in a battle with a boss, the game's own Classic Mode boss bar runs across the top of the screen with the boss's icon and name. Set `BOSS_HP_BAR = false` in config.toml to turn it off.
@@ -46,7 +48,7 @@ The HP number under a boss stays white until it drops below half, then fades thr
 | Input | Move |
 |---|---|
 | A | Grab (near the ground) / Paint Ball (in the air) |
-| B | Finger Gun |
+| B | Finger Gun (aim with the right stick) |
 | Shield | Teleport |
 | Up + B | Satellite Gun (near the ground) / Paper Plane (in the air) |
 | Side + B | Iron Ball |
@@ -59,7 +61,7 @@ The HP number under a boss stays white until it drops below half, then fades thr
 | Down taunt | Finger Snap, or a team attack with Crazy Hand |
 | Jump, Up taunt | Team attacks with a Crazy Hand on your team that faces Master Hand |
 
-During a move: hold A in the Drill to spin faster, press A to bring the Palm Slam down, press B to fire the Finger Gun, press A to snap the Finger Snap.
+During a move: hold A in the Drill to spin faster, press A to bring the Palm Slam down, let go of B early to fire the Finger Gun once or keep holding it for three shots, press A to snap the Finger Snap.
 
 **Crazy Hand**
 | Input | Move |
@@ -220,6 +222,7 @@ A human boss can steer many attacks after starting them. Until you push the stic
 - **Ganon:** Big Jump and Jump Slash land where you steer them (never off the stage); the Laser Beam turns to the side you hold, and Ganon walks with the stick while firing; Homing Bombs follow the stick.
 - **Galleom:** Large Jump lands where you steer it; Rush charges toward the side you hold; Missiles follow the stick.
 - **Dracula:** Rush charges toward the side you hold.
+- **Master Hand:** the right stick aims the Finger Gun, faster the further you push it, while the left stick keeps moving the hand. Without the right stick it fires straight ahead. The Energy Shot's fireballs follow the left stick.
 - **Master Hand / Crazy Hand:** the Paper Plane's flight path shifts with the stick, inside the stage. The Drill only steers once it has risen off screen, then through the fall, and slides along the floor.
 - **Galeem:** Crush Down and Static Missiles fly where you steer them.
 - **Dharkon:** Pierce aims at the stick, and the Centipede's head follows the stick.
@@ -239,7 +242,7 @@ With items on, a human boss can break a Smash Ball by hitting it with any attack
 - **Dracula:** Fire Pillars, Three-Way Fireballs, Fire Pillars; in phase 2 Shock Wave, Homing Shot, Squash
 - **Giga Bowser:** Bowser Bomb, Whirling Fortress, forward smash (press B on the ground)
 
-CPU bosses don't use Final Smashes: a Smash Ball a CPU boss breaks is lost. Set `BOSS_FINAL_SMASH = false` in config.toml to make bosses ignore Smash Balls.
+CPU bosses don't use Final Smashes: a Smash Ball a CPU boss breaks is lost. Set `BOSS_FINAL_SMASH = false` in config.toml to make bosses ignore Smash Balls. Bosses that can't use a Final Smash have no FS Meter.
 
 ### Light and dark team attacks
 When Galeem and Dharkon are on the same team, either one can pull the other into a combo move. These start the way the game's own Galeem and Dharkon fight starts them: when both bosses are free, each is told it is part of the same attack, then given its half.
@@ -326,6 +329,7 @@ Check out the [GameBanana Page](https://gamebanana.com/mods/457095)!
 
 ## Known Limitations
 - With two Master Hand and Crazy Hand pairs in one match, both pairs can do team moves at the same time, but only one pair at a time can do the Finder, because it shrinks the whole stage. Only one pair does the joint entrance.
+- A replay needs the same boss HP and Party HP settings the match was recorded with. Change them and the game says the replay can't be played.
 
 ## Stability Docs
 - [Boss Invariants](docs/BOSS_INVARIANTS.md)

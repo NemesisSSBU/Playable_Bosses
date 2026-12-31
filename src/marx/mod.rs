@@ -678,7 +678,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         } else if CONTROLLABLE == true {
                             MotionModule::set_rate(boss_boma, 1.0);
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 1.0,
+                                boss_boma, -1.0,
                             );
                         }
                     }
@@ -693,8 +693,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     BOSS_ID[boss_helpers::entry_id(module_accessor)],
                                 );
                                 MotionModule::set_rate(boss_boma, 1.0);
+                                // Below zero, the script follows the animation, whatever speed it runs at.
                                 smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                    boss_boma, 1.0,
+                                    boss_boma, -1.0,
                                 );
                                 if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
                                     == false
@@ -1170,7 +1171,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         {
                             MotionModule::set_rate(boss_boma, 1.0);
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 1.0,
+                                boss_boma, -1.0,
                             );
                             CONTROLLABLE = false;
                         }
@@ -1296,7 +1297,7 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         {
                             MotionModule::set_rate(boss_boma, 1.0);
                             smash::app::lua_bind::ItemMotionAnimcmdModuleImpl::set_fix_rate(
-                                boss_boma, 1.0,
+                                boss_boma, -1.0,
                             );
                         }
                         if StatusModule::status_kind(boss_boma)

@@ -237,12 +237,17 @@ pub fn load_config() -> Config {
 
 pub static CONFIG: Lazy<Config> = Lazy::new(load_config);
 
-/// `BOSS_RESPAWN` for the bosses' own death and respawn code. Training ignores it: every boss
+/// `BOSS_RESPAWN`, or a Time match: nobody runs out of lives there, so a boss that stays out
+/// leaves its player with nothing to do until the clock runs out (GitHub issue 101).
+pub fn bosses_come_back() -> bool {
+    CONFIG.options.boss_respawn.unwrap_or(false) || crate::boss_helpers::time_match()
+}
+
+/// `bosses_come_back` for the bosses' own death and respawn code. Training ignores it: every boss
 /// comes back there anyway, as with the option off. With it on, Training revived a CPU boss's
 /// host early and its new boss died at once, over and over (13.0.5, Dec 17).
 pub fn boss_respawn() -> bool {
-    CONFIG.options.boss_respawn.unwrap_or(false)
-        && !unsafe { smash::app::smashball::is_training_mode() }
+    bosses_come_back() && !unsafe { smash::app::smashball::is_training_mode() }
 }
 
 /// Directory the active `config.toml` was loaded from, resolved once. Sibling
