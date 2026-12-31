@@ -183,6 +183,33 @@ pub unsafe fn tick(entry: usize, host: *mut Boma, boss: *mut Boma, light: bool, 
     true
 }
 
+/// The status a player's boss was asked to leave, and for how many more frames to wait for it.
+static mut SENT: [(i32, u8); MAX_FIGHTERS] = [(-1, 0); MAX_FIGHTERS];
+
+/// The player just asked for a move. A side, up or down press is only read as one for a single
+/// frame, and the boss starts moving a frame or more after that, so without `starting` the button,
+/// still held, asks for the neutral move instead.
+pub unsafe fn sent(entry: usize, boss: *mut Boma) {
+    if entry < MAX_FIGHTERS {
+        SENT[entry] = (StatusModule::status_kind(boss), 10);
+    }
+}
+
+/// Has the boss yet to start the move it was asked for? No buttons are read until then.
+pub unsafe fn starting(entry: usize, boss: *mut Boma) -> bool {
+    if entry >= MAX_FIGHTERS || boss.is_null() {
+        return false;
+    }
+    let (status, left) = SENT[entry];
+    let waiting = still_starting(status, left, StatusModule::status_kind(boss));
+    SENT[entry].1 = if waiting { left - 1 } else { 0 };
+    waiting
+}
+
+fn still_starting(asked_in: i32, left: u8, now: i32) -> bool {
+    left > 0 && asked_in == now
+}
+
 /// `WAIT`, where every teleport ends, flies the boss around and then picks a move. A player's
 /// boss goes straight on to `TRANS_PHASE`, which hovers in place. So does one that just spawned:
 /// a respawned boss stayed frozen in `MANAGER_WAIT`, where the game starts its own rage. A stun
@@ -460,7 +487,7 @@ unsafe fn hold(entry: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{combo_for, Combo};
+    use super::{combo_for, still_starting, Combo};
 
     #[test]
     fn jump_then_grab_then_side_taunt() {
@@ -468,6 +495,13 @@ mod tests {
         assert_eq!(combo_for(false, true, true), Some(Combo::TwinSummon));
         assert_eq!(combo_for(false, false, true), Some(Combo::ChaosRush));
         assert_eq!(combo_for(false, false, false), None);
+    }
+
+    #[test]
+    fn buttons_wait_until_the_boss_starts_its_move() {
+        assert!(still_starting(63, 10, 63));
+        assert!(!still_starting(63, 9, 74)); // it started
+        assert!(!still_starting(63, 0, 63)); // it never will
     }
 }
 

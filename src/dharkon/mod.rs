@@ -1048,6 +1048,15 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                             ControlModule::get_stick_y(module_accessor),
                         );
                         crate::aim::tick(ENTRY_ID, fighter.lua_state_agent, module_accessor, boss_boma, !boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID));
+                        if !DEAD
+                            && sv_information::is_ready_go()
+                            && !boss_boma.is_null()
+                            && StatusModule::status_kind(boss_boma) == *ITEM_DARZ_STATUS_KIND_DOWN_LOOP
+                            && !CONFIG.options.full_stun_duration.unwrap_or(false)
+                        {
+                            CONTROLLABLE = false;
+                            StatusModule::change_status_request_from_script(boss_boma, *ITEM_DARZ_STATUS_KIND_DOWN_END, true);
+                        }
                         if RAGE_RETURN[ENTRY_ID].update(boss_boma, !DEAD, false) {
                             IS_ANGRY[ENTRY_ID] = true; // also when the game started it
                             CONTROLLABLE = false;
@@ -1987,6 +1996,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 }
                             }
                             // println!("{}", StatusModule::status_kind(boss_boma));
+                            if crate::light_dark::starting(ENTRY_ID, boss_boma) {
+                                CONTROLLABLE = false;
+                            }
                             // Final Smash: a claimed Smash Ball turns B into a double Torrent.
                             if crate::final_smash::tick(
                                 fighter,
@@ -2295,6 +2307,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         *ITEM_DARZ_STATUS_KIND_TORRENT,
                                         true,
                                     );
+                                }
+                                if !CONTROLLABLE {
+                                    crate::light_dark::sent(ENTRY_ID, boss_boma);
                                 }
                             }
                         }

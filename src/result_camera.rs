@@ -1867,8 +1867,10 @@ pub unsafe fn frame(module_accessor: *mut BattleObjectModuleAccessor) {
     };
 
     log_result_winner_resolution(participants, primary_winner_entry);
-    // No Contest ranks every fighter first: nobody won, and the screen waits on the game's own camera.
-    if participants.count as i32 >= FighterManager::entry_count(fighter_manager) {
+    // No Contest still ranks whoever was ahead first, but nobody won: everyone there plays "lose",
+    // and the screen waits on the game's own camera. The first frame has no motion yet.
+    let motion = MotionModule::motion_kind(module_accessor);
+    if motion == smash::hash40("lose") || motion == smash::hash40("invalid") {
         return;
     }
     apply_result_wide_camera(module_accessor, entry, primary_winner_entry);

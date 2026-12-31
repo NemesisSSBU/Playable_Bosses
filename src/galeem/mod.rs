@@ -1686,6 +1686,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     CONTROLLABLE = true;
                                 }
                             }
+                            if crate::light_dark::starting(ENTRY_ID, boss_boma) {
+                                CONTROLLABLE = false;
+                            }
                             // Final Smash: a claimed Smash Ball turns B into a double Torrent.
                             if crate::final_smash::tick(
                                 fighter,
@@ -1984,6 +1987,9 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                         *ITEM_KIILA_STATUS_KIND_CRUSH_DOWN_START,
                                         true,
                                     );
+                                }
+                                if !CONTROLLABLE {
+                                    crate::light_dark::sent(ENTRY_ID, boss_boma);
                                 }
                             }
                         }
