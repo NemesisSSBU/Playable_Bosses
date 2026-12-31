@@ -515,7 +515,8 @@ unsafe fn gun_shot(shot: *mut Boma, action: i32, value: f32) {
     {
         let owner = item_owner((*shot).battle_object_id);
         if let Some(g) = GUN.lock().unwrap().iter().find(|g| g.on && g.id == owner) {
-            value = g.now;
+            // A bullet's angle always turns counterclockwise; the finger's is down on both sides.
+            value = -g.now * PostureModule::lr(shot);
         }
         crate::boss_log!("[PB][Aim] bullet of {owner:x} angle={value:.1}");
     }
