@@ -859,7 +859,11 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                                 != *ITEM_GANONBOSS_STATUS_KIND_WALK_BACK
                                         {
                                             if MOVING[ENTRY_ID] == false {
-                                                if FRESH_CONTROL {
+                                                // Homing Bombs he picked himself come out even in the `wait` motion.
+                                                if FRESH_CONTROL
+                                                    || StatusModule::status_kind(boss_boma)
+                                                        == *ITEM_GANONBOSS_STATUS_KIND_ATTACK_HOMING_BOMB_HOLD
+                                                {
                                                     StatusModule::change_status_request_from_script(
                                                         boss_boma,
                                                         *ITEM_STATUS_KIND_WAIT,
@@ -1319,10 +1323,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                     != *ITEM_GANONBOSS_STATUS_KIND_DOWN_END
                             {
                                 if DEAD == false {
-                                    if StatusModule::status_kind(boss_boma)
-                                        != *ITEM_GANONBOSS_STATUS_KIND_WALK_BACK
-                                        && StatusModule::status_kind(boss_boma)
-                                            != *ITEM_GANONBOSS_STATUS_KIND_WALK_FRONT
+                                    // Left alone, he picks walks himself. Those are stopped in the
+                                    // `wait` motion but keep their status, and the stick must still work.
+                                    if (MotionModule::motion_kind(boss_boma) == smash::hash40("wait")
+                                        || StatusModule::status_kind(boss_boma)
+                                            != *ITEM_GANONBOSS_STATUS_KIND_WALK_BACK
+                                            && StatusModule::status_kind(boss_boma)
+                                                != *ITEM_GANONBOSS_STATUS_KIND_WALK_FRONT)
                                         && !MOVING[ENTRY_ID]
                                     {
                                         if lua_bind::PostureModule::lr(boss_boma) == 1.0 {

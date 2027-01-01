@@ -1235,10 +1235,12 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if CONTROLLABLE == true {
                             if DEAD == false {
                                 if sv_information::is_ready_go() == true {
-                                    if StatusModule::status_kind(boss_boma)
-                                        != *ITEM_GALLEOM_STATUS_KIND_WALK_BACK
-                                        && StatusModule::status_kind(boss_boma)
-                                            != *ITEM_GALLEOM_STATUS_KIND_WALK_FRONT
+                                    // In the `wait` motion he only has the status of a walk he picked himself.
+                                    if MotionModule::motion_kind(boss_boma) == smash::hash40("wait")
+                                        || StatusModule::status_kind(boss_boma)
+                                            != *ITEM_GALLEOM_STATUS_KIND_WALK_BACK
+                                            && StatusModule::status_kind(boss_boma)
+                                                != *ITEM_GALLEOM_STATUS_KIND_WALK_FRONT
                                     {
                                         if MOVING[ENTRY_ID] == false {
                                             if lua_bind::PostureModule::lr(boss_boma) == 1.0 {

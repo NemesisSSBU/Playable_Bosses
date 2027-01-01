@@ -668,7 +668,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         );
                         if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) {
                             // The game's own AI picks every move once he hovers.
-                            if !JUMP_START && !DEAD {
+                            let hangs = boss_helpers::hangs(
+                                ENTRY_ID,
+                                boss_boma,
+                                StatusModule::status_kind(boss_boma) == *ITEM_MARX_STATUS_KIND_MOVE_STRAIGHT,
+                                60,
+                            );
+                            if (!JUMP_START || hangs) && !DEAD {
                                 StatusModule::change_status_request_from_script(
                                     boss_boma,
                                     *ITEM_STATUS_KIND_WAIT,
@@ -1189,27 +1195,25 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                                 BLACK_HOLE_END[ENTRY_ID] = true;
                             }
                         }
-                        if BLACK_HOLE_END[ENTRY_ID] && StatusModule::status_kind(boss_boma) == 72
-                            || StatusModule::status_kind(boss_boma) == 65
-                        {
+                        // After the Black Hole he teleports back into view, 10 frames in (his own AI takes up
+                        // to 100): a move started before the teleport's end left him invisible. Asked for
+                        // until it starts, since a move his AI picks on the same frame wins.
+                        let status = StatusModule::status_kind(boss_boma);
+                        if status == *ITEM_MARX_STATUS_KIND_MOVE_TELEPORT {
                             BLACK_HOLE_END[ENTRY_ID] = false;
-                            StatusModule::change_status_request_from_script(
-                                boss_boma,
-                                *ITEM_MARX_STATUS_KIND_MOVE_TELEPORT,
-                                true,
-                            );
-                            CONTROLLABLE = true;
                         }
-                        if !BLACK_HOLE_END[ENTRY_ID]
-                            && StatusModule::status_kind(boss_boma) == 65
-                            && CONTROLLABLE
+                        if BLACK_HOLE_END[ENTRY_ID]
+                            && !DEAD
+                            && (status != *ITEM_MARX_STATUS_KIND_ATTACK_BLACK_HOLE_END
+                                || MotionModule::frame(boss_boma) >= 10.0)
+                            || status == *ITEM_MARX_STATUS_KIND_MOVE_STRAIGHT
                         {
-                            CONTROLLABLE = false;
                             StatusModule::change_status_request_from_script(
                                 boss_boma,
                                 *ITEM_MARX_STATUS_KIND_MOVE_TELEPORT,
                                 true,
                             );
+                            CONTROLLABLE = false;
                         }
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_MARX_STATUS_KIND_ATTACK_FACET_EYE_LASER_END

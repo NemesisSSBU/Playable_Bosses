@@ -200,15 +200,16 @@ pub fn load_config() -> Config {
 - sd:/ultimate/comp_boss/config.toml
 - sd:/config/comp_boss/config.toml
 ";
+    // `show_error` needs its texts to end in `\0`.
     let path = match find_config_path() {
         Some(p) => p,
         None => {
             show_error(
                 0x01,
-                "Missing config.toml for Competitive Playable Bosses",
+                "Missing config.toml for Competitive Playable Bosses\0",
                 &format!(
                     "I couldn’t find a config.toml for this mod.\nSearched:\n{}\n\
-                     Put your config.toml inside your mod’s folder (any name), or one of the fallback locations above.",
+                     Put your config.toml inside your mod’s folder (any name), or one of the fallback locations above.\0",
                     searched_hint
                 ),
             );
@@ -219,16 +220,16 @@ pub fn load_config() -> Config {
         Ok(contents) => toml::from_str(&contents).unwrap_or_else(|e| {
             show_error(
                 0x02,
-                "Failed to parse config.toml",
-                &format!("TOML parse error: {}\nCheck formatting at:\n{}", e, path),
+                "Failed to parse config.toml\0",
+                &format!("TOML parse error: {}\nCheck formatting at:\n{}\0", e, path),
             );
             exit(0);
         }),
         Err(e) => {
             show_error(
                 0x01,
-                "Unreadable config.toml for Competitive Playable Bosses",
-                &format!("Error: {}\nTried to read:\n{}", e, path),
+                "Unreadable config.toml for Competitive Playable Bosses\0",
+                &format!("Error: {}\nTried to read:\n{}\0", e, path),
             );
             exit(0);
         }

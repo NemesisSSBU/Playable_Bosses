@@ -68,6 +68,21 @@ pub(super) unsafe fn hud_cap(entry: usize, options: &crate::config::Options) -> 
     crate::boss_hud::tracked_cap(&raw const BOSS_ID, entry, *ITEM_KIND_LIOLEUSBOSS, crate::party::hp(entry, options.rathalos_hp()))
 }
 
+unsafe fn no_floor(
+    module_accessor: *mut BattleObjectModuleAccessor,
+    boss_boma: *mut BattleObjectModuleAccessor,
+) -> bool {
+    crate::aim::ray_hit(
+        module_accessor,
+        smash::phx::Vector2f {
+            x: PostureModule::pos_x(boss_boma),
+            y: PostureModule::pos_y(boss_boma) + 20.0,
+        },
+        smash::phx::Vector2f { x: 0.0, y: -400.0 },
+    )
+    .is_none()
+}
+
 pub unsafe fn reset_match_state(entry_id: usize) {
     let entry = boss_runtime::sanitize_entry_id(entry_id);
     CONTROLLABLE = true;
@@ -1042,6 +1057,32 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                     }
                     if sv_information::is_ready_go() == true && !DEAD {
+                        let status = StatusModule::status_kind(boss_boma);
+                        // The Glide only ends on a floor: at the side of a stage it hung for 37 s.
+                        if boss_helpers::hangs(
+                            ENTRY_ID,
+                            boss_boma,
+                            status == *ITEM_LIOLEUSBOSS_STATUS_KIND_ATTACK_GLIDE,
+                            60,
+                        ) {
+                            StatusModule::change_status_request_from_script(
+                                boss_boma,
+                                *ITEM_LIOLEUSBOSS_STATUS_KIND_ATTACK_GLIDE_END2,
+                                true,
+                            );
+                        }
+                        // His own AI lands beside the stage too, and then walked about far below it.
+                        if (status == *ITEM_LIOLEUSBOSS_STATUS_KIND_CHANGE_MODE_GROUND
+                            || status == *ITEM_LIOLEUSBOSS_STATUS_KIND_WAIT)
+                            && boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
+                            && no_floor(module_accessor, boss_boma)
+                        {
+                            StatusModule::change_status_request_from_script(
+                                boss_boma,
+                                *ITEM_LIOLEUSBOSS_STATUS_KIND_CHANGE_MODE_AIR,
+                                true,
+                            );
+                        }
                         if CONTROLLABLE == true {
                             if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
                                 == true
@@ -1164,6 +1205,19 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if StatusModule::status_kind(boss_boma)
                             == *ITEM_LIOLEUSBOSS_STATUS_KIND_ATTACK_GLIDE_END
                         {
+                            if MotionModule::frame(boss_boma)
+                                >= MotionModule::end_frame(boss_boma) - 2.0
+                            {
+                                CONTROLLABLE = true;
+                                FRESH_CONTROL = true;
+                            }
+                        }
+                        // Without this his own AI follows the ground Fireball with an air move, and its
+                        // Glide never ends down here.
+                        if StatusModule::status_kind(boss_boma)
+                            == *ITEM_LIOLEUSBOSS_STATUS_KIND_ATTACK_FIREBALL
+                        {
+                            GROUNDED[ENTRY_ID] = true;
                             if MotionModule::frame(boss_boma)
                                 >= MotionModule::end_frame(boss_boma) - 2.0
                             {
@@ -1713,17 +1767,13 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         ) {
                             CONTROLLABLE = false;
                         }
-                        // His leaps can end past the stage, where he stood on thin air: fly there instead.
+                        // His leaps can end past the stage and he can land under it, where he stood on thin
+                        // air: fly there instead.
                         if CONTROLLABLE
                             && GROUNDED[ENTRY_ID]
                             && !DEAD
                             && sv_information::is_ready_go()
-                            && crate::aim::floor_below(
-                                module_accessor,
-                                PostureModule::pos_x(boss_boma),
-                                PostureModule::pos_y(boss_boma),
-                            )
-                            .is_none()
+                            && no_floor(module_accessor, boss_boma)
                         {
                             CONTROLLABLE = false;
                             GROUNDED[ENTRY_ID] = false;

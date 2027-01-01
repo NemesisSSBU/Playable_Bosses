@@ -5101,11 +5101,18 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         if boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID) == true {
                             MASTER_STATE[ENTRY_ID].controllable = false;
                         }
+                        let status = StatusModule::status_kind(boss_boma);
+                        let hangs = boss_helpers::hangs(
+                            ENTRY_ID,
+                            boss_boma,
+                            status == *ITEM_MASTERHAND_STATUS_KIND_WAIT_TO_POINT
+                                || status == *ITEM_MASTERHAND_STATUS_KIND_WAIT_FEINT,
+                            180,
+                        );
                         if !hand_team_active
                             && boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID)
                                 == true
-                            && StatusModule::status_kind(boss_boma)
-                                == *ITEM_MASTERHAND_STATUS_KIND_DEBUG_WAIT
+                            && (hangs || status == *ITEM_MASTERHAND_STATUS_KIND_DEBUG_WAIT)
                         {
                             StatusModule::change_status_request_from_script(
                                 boss_boma,
@@ -8846,12 +8853,21 @@ extern "C" fn once_per_fighter_frame_2(fighter: &mut L2CFighterCommon) {
                     } else {
                         CRAZY_USABLE[ENTRY_ID_2] = false;
                     }
+                    let status = StatusModule::status_kind(boss_boma_2);
+                    let hangs = sv_information::is_ready_go()
+                        && !CRAZY_STATE[ENTRY_ID_2].dead
+                        && boss_helpers::hangs(
+                            ENTRY_ID_2,
+                            boss_boma_2,
+                            status == *ITEM_CRAZYHAND_STATUS_KIND_WAIT_TO_POINT
+                                || status == *ITEM_CRAZYHAND_STATUS_KIND_WAIT_FEINT,
+                            180,
+                        );
                     if !(FINDER
                         && (ENTRY_ID_2 == FINDER_MASTER_ENTRY || ENTRY_ID_2 == FINDER_CRAZY_ENTRY))
                         && !hand_team_active_2
                         && boss_helpers::is_operation_cpu_entry(fighter_manager, ENTRY_ID_2) == true
-                        && StatusModule::status_kind(boss_boma_2)
-                            == *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT
+                        && (hangs || status == *ITEM_CRAZYHAND_STATUS_KIND_DEBUG_WAIT)
                     {
                         StatusModule::change_status_request_from_script(
                             boss_boma_2,

@@ -40,7 +40,7 @@ Every value above can be changed in config.toml (the `*_HP` and `*_RAGE_HP` sett
 **Cinematic boss entry:** the match waits while every boss plays its whole entrance at normal speed. Game version 13.0.5 only (on other versions it turns itself off). Set `CINEMATIC_BOSS_ENTRY = false` in config.toml for a quick entrance and the normal Ready/GO.
 
 ## Boss Controls
-Pick a boss on the character select screen and play it like a fighter. The stick moves the boss (flying bosses fly, Ganon, Galleom and Rathalos walk). "Up + A" means a tilt in that direction, "Up + B" a special.
+Pick a boss on the character select screen and play it like a fighter. The stick moves the boss (flying bosses fly, Ganon and Galleom walk, Dracula only turns). "Up + A" means a tilt in that direction, "Up + B" a special.
 
 The HP number under a boss stays white until it drops below half, then fades through orange to red, and goes dark red when the boss is almost out.
 
@@ -208,7 +208,7 @@ In regular matches, **Summon a fighter** gives you control of the summoned light
 **WOL Master Hand**
 | Input | Move |
 |---|---|
-| A, Shield | Finger Snap |
+| A | Finger Snap |
 | B | Finger Gun |
 | Up + B | Iron Ball |
 | Side + B | Chakram |

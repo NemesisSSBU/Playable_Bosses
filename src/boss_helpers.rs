@@ -1996,6 +1996,32 @@ pub fn dead_range_clamp_box(range_x: f32, range_y: f32, range_z: f32, range_w: f
     (left, right, bottom, top)
 }
 
+/// Off its home stage a boss can be sent to a point it never reaches, and it hung there until hit
+/// (a CPU hand for 48 s, 13.0.5). True once it has stayed put for `frames` while `on_the_way`.
+pub unsafe fn hangs(
+    entry: usize,
+    boss_boma: *mut BattleObjectModuleAccessor,
+    on_the_way: bool,
+    frames: u32,
+) -> bool {
+    static mut STILL: [(f32, f32, u32); 8] = [(0.0, 0.0, 0); 8];
+    let now = (PostureModule::pos_x(boss_boma), PostureModule::pos_y(boss_boma));
+    let (hangs, still) = hang_step(STILL[entry & 7], now, on_the_way, frames);
+    STILL[entry & 7] = still;
+    hangs
+}
+
+fn hang_step(
+    last: (f32, f32, u32),
+    now: (f32, f32),
+    on_the_way: bool,
+    frames: u32,
+) -> (bool, (f32, f32, u32)) {
+    let still = on_the_way && (now.0 - last.0).abs() < 0.3 && (now.1 - last.1).abs() < 0.3;
+    let held = if still { last.2 + 1 } else { 0 };
+    (held >= frames, (now.0, now.1, if held >= frames { 0 } else { held }))
+}
+
 /// Hidden host onto its boss (`lift` above it), both inside `dead_range_clamp_box`;
 /// a player's boss that left the box is pulled back with the host.
 pub unsafe fn keep_boss_in_dead_range(
@@ -2194,6 +2220,19 @@ pub fn is_classic_staffroll_stage(stage_id: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cpu_boss_hangs_only_after_three_still_seconds_on_the_way() {
+        let (mut s, mut told) = ((0.0, 0.0, 0), 0);
+        for f in 0..1000 {
+            let x = if f < 400 { f as f32 } else { 400.0 }; // flies, then hangs
+            let (h, n) = super::hang_step(s, (x, 20.0), true, 180);
+            s = n;
+            if h { told += 1; assert!(f >= 400 + 179); }
+        }
+        assert_eq!(told, 3); // again after each 3 s, in case the request was lost
+        assert!(!super::hang_step((1.0, 1.0, 900), (1.0, 1.0), false, 180).0); // resting anywhere else is fine
+    }
+
     /// Dharkon's file lost this block once, and Mario threw fireballs under him.
     #[test]
     fn every_boss_blocks_the_hidden_hosts_own_moves() {
