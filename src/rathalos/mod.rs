@@ -1713,6 +1713,26 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         ) {
                             CONTROLLABLE = false;
                         }
+                        // His leaps can end past the stage, where he stood on thin air: fly there instead.
+                        if CONTROLLABLE
+                            && GROUNDED[ENTRY_ID]
+                            && !DEAD
+                            && sv_information::is_ready_go()
+                            && crate::aim::floor_below(
+                                module_accessor,
+                                PostureModule::pos_x(boss_boma),
+                                PostureModule::pos_y(boss_boma),
+                            )
+                            .is_none()
+                        {
+                            CONTROLLABLE = false;
+                            GROUNDED[ENTRY_ID] = false;
+                            StatusModule::change_status_request_from_script(
+                                boss_boma,
+                                *ITEM_LIOLEUSBOSS_STATUS_KIND_CHANGE_MODE_AIR,
+                                true,
+                            );
+                        }
                         if CONTROLLABLE == true
                             && GROUNDED[ENTRY_ID] == true
                             && DEAD == false

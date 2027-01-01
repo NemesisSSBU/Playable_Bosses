@@ -861,6 +861,10 @@ extern "C" fn once_per_fighter_frame(fighter: &mut L2CFighterCommon) {
                         }
                     }
 
+                    if sv_information::is_ready_go() {
+                        boss_helpers::hold_hidden_host(fighter);
+                    }
+
                     if DEAD == false {
                         if sv_information::is_ready_go() == true {
                             // SET POS AND STOPS OUT OF BOUNDS

@@ -1601,26 +1601,7 @@ extern "C" fn mario_boss_dispatch_frame(fighter: &mut L2CFighterCommon) {
             );
             if boss_helpers::is_hidden_host(module_accessor) {
                 boss_helpers::restore_plain_mario_visuals(module_accessor);
-                for group in [
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_LANDING,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_SPECIAL,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_ITEM,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_SPECIAL,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_JUMP_AERIAL,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_TREAD_JUMP,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_ITEM_THROW,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_ATTACK,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_WALL_JUMP,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_ESCAPE,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_CATCH,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_JUMP,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_GUARD,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_ATTACK,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_ESCAPE,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_CLIFF,
-                    *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_LASSO,
-                ] {
+                for group in boss_helpers::host_move_groups() {
                     WorkModule::unable_transition_term_forbid_group(module_accessor, group);
                 }
             }

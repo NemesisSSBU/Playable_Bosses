@@ -2066,6 +2066,45 @@ pub unsafe fn sync_flying_boss_hidden_host(
     PostureModule::set_pos(module_accessor, &safe_pos);
 }
 
+/// Everything a fighter could start by itself: landings, attacks, specials, jumps, ledges and items.
+pub fn host_move_groups() -> [i32; 18] {
+    [
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_LANDING,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_SPECIAL,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_ITEM,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_SPECIAL,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_JUMP_AERIAL,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_TREAD_JUMP,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_ITEM_THROW,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_ATTACK,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_WALL_JUMP,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_ESCAPE,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_CATCH,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_JUMP,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_GUARD,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_ATTACK,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_GROUND_ESCAPE,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_CLIFF,
+        *FIGHTER_STATUS_TRANSITION_GROUP_CHK_AIR_LASSO,
+    ]
+}
+
+/// Keep the hidden host falling in place. Without this Mario uses his own moves under the boss.
+pub unsafe fn hold_hidden_host(fighter: &mut smash::lua2cpp::L2CFighterCommon) {
+    let host = fighter.module_accessor;
+    if StatusModule::status_kind(host) == *FIGHTER_STATUS_KIND_STANDBY {
+        return;
+    }
+    for group in host_move_groups() {
+        WorkModule::enable_transition_term_forbid_group(host, group);
+    }
+    smash::app::lua_bind::FighterManager::set_cursor_whole(fighter_manager(), false);
+    fighter.set_situation(SITUATION_KIND_AIR.into());
+    GroundModule::set_correct(host, smash::app::GroundCorrectKind(*GROUND_CORRECT_KIND_AIR));
+    MotionModule::change_motion(host, smash::phx::Hash40::new("fall"), 0.0, 1.0, false, 0.0, false, false);
+}
+
 #[inline(always)]
 pub unsafe fn clamp_flying_boss_floor(
     module_accessor: *mut BattleObjectModuleAccessor,
@@ -2155,6 +2194,27 @@ pub fn is_classic_staffroll_stage(stage_id: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Dharkon's file lost this block once, and Mario threw fireballs under him.
+    #[test]
+    fn every_boss_blocks_the_hidden_hosts_own_moves() {
+        for (boss, code) in [
+            ("dharkon", include_str!("dharkon/mod.rs")),
+            ("dracula", include_str!("dracula/mod.rs")),
+            ("galeem", include_str!("galeem/mod.rs")),
+            ("galleom", include_str!("galleom/mod.rs")),
+            ("ganon", include_str!("ganon/mod.rs")),
+            ("marx", include_str!("marx/mod.rs")),
+            ("mastercrazy", include_str!("mastercrazy/mod.rs")),
+            ("playable_masterhand", include_str!("playable_masterhand/mod.rs")),
+            ("rathalos", include_str!("rathalos/mod.rs")),
+        ] {
+            assert!(
+                code.contains("hold_hidden_host(fighter)") || code.contains("GROUP_CHK_GROUND_SPECIAL"),
+                "{boss}"
+            );
+        }
+    }
+
     #[test]
     fn finds_the_cpu_ai_slots_from_the_game_code() {
         // 13.0.5 text 0x60f330: adrp x25, 0x52b6000; ldr x0, [x25, #0xfd8]
